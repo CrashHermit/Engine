@@ -5,8 +5,8 @@ from src.worldgen.field.region_influence import (
     RegionInfluenceField,
 )
 from src.worldgen.field.voronoi import VoronoiField3D
-from src.worldgen.geology.crust_field import CrustField
-from src.worldgen.geology.crust_influence import (
+from src.worldgen.geology.crust import CrustField
+from src.worldgen.geology.material import (
     CrustInfluenceField,
     MaterialBlendConfig,
     continental_response_weight,

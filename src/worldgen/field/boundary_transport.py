@@ -6,19 +6,22 @@ import numpy as np
 
 from src.worldgen.field.boundary_vector import (
     BoundaryVectorField,
+    BoundaryVectorHessianSample,
     BoundaryVectorJacobianSample,
     BoundaryVectorSample,
 )
 from src.worldgen.field.differential import (
     VectorHessianSample,
-    VectorHessianSampler,
-    VectorJacobianSampler,
     VectorSample,
+    VectorThirdDerivativeSample,
 )
+from src.worldgen.field.protocols import ThirdOrderCoordinateField
 from src.worldgen.field.region_overlap import RegionOverlapField, RegionOverlapSample
 from src.worldgen.geometry.differential import (
+    pushforward_normal_hessians,
     pushforward_normal_jacobians,
     pushforward_normals,
+    pushforward_vector_hessians,
     pushforward_vector_jacobians,
 )
 
@@ -28,8 +31,7 @@ class TransportedBoundaryVectorField:
     """Evaluate source pair fields, transporting vectors and normals to world frame."""
 
     source: BoundaryVectorField
-    source_to_world_with_jacobian: VectorJacobianSampler
-    source_to_world_with_hessian: VectorHessianSampler
+    source_to_world: ThirdOrderCoordinateField
 
     @property
     def overlap(self) -> RegionOverlapField:
@@ -48,7 +50,7 @@ class TransportedBoundaryVectorField:
     ) -> BoundaryVectorSample:
         points = np.asarray(positions, dtype=np.float64)
         mapping = (
-            self.source_to_world_with_jacobian(points)
+            self.source_to_world.sample_with_jacobian(points)
             if transformation is None
             else transformation
         )
@@ -84,7 +86,7 @@ class TransportedBoundaryVectorField:
     ) -> BoundaryVectorJacobianSample:
         points = np.asarray(positions, dtype=np.float64)
         mapping = (
-            self.source_to_world_with_hessian(points)
+            self.source_to_world.sample_with_hessian(points)
             if transformation is None
             else transformation
         )
@@ -119,22 +121,74 @@ class TransportedBoundaryVectorField:
             values.setflags(write=False)
         return BoundaryVectorJacobianSample(sample, vector_jacobians, normal_jacobians)
 
-    def sample_owner_vectors(self, positions: np.ndarray) -> np.ndarray:
+    def sample_with_hessian(self, positions: np.ndarray) -> BoundaryVectorHessianSample:
         points = np.asarray(positions, dtype=np.float64)
-        mapping = self.source_to_world_with_jacobian(points)
-        values = np.einsum(
-            "nij,nj->ni", mapping.jacobians, self.source.sample_owner_vectors(points)
+        return self.sample_from_overlap_with_hessian(
+            points, self.overlap.sample(points)
         )
-        values.setflags(write=False)
-        return values
 
-    def sample_owner_vectors_with_jacobian(self, positions: np.ndarray) -> VectorSample:
+    def sample_from_overlap_with_hessian(
+        self,
+        positions: np.ndarray,
+        overlap: RegionOverlapSample,
+        *,
+        transformation: VectorThirdDerivativeSample | None = None,
+    ) -> BoundaryVectorHessianSample:
         points = np.asarray(positions, dtype=np.float64)
-        mapping = self.source_to_world_with_hessian(points)
-        source = self.source.sample_owner_vectors_with_jacobian(points)
-        values = np.einsum("nij,nj->ni", mapping.jacobians, source.values)
-        jacobians = pushforward_vector_jacobians(
-            source.values, source.jacobians, mapping.jacobians, mapping.hessians
+        mapping = (
+            self.source_to_world.sample_with_third_derivatives(points)
+            if transformation is None
+            else transformation
         )
-        values.setflags(write=False)
-        return VectorSample(values, jacobians)
+        source = self.source.sample_from_overlap_with_hessian(points, overlap)
+        indices = overlap.query_indices
+        pair_jacobians = mapping.jacobians[indices]
+        pair_hessians = mapping.hessians[indices]
+        pair_thirds = mapping.third_derivatives[indices]
+        vectors = np.einsum("nij,nkj->nki", pair_jacobians, source.sample.vectors)
+        normals = pushforward_normals(source.sample.normals, pair_jacobians)
+        vector_jacobians = pushforward_vector_jacobians(
+            source.sample.vectors, source.jacobians, pair_jacobians, pair_hessians
+        )
+        vector_hessians = pushforward_vector_hessians(
+            source.sample.vectors,
+            source.jacobians,
+            source.hessians,
+            pair_jacobians,
+            pair_hessians,
+            pair_thirds,
+        )
+        normal_jacobians = pushforward_normal_jacobians(
+            source.sample.normals,
+            source.normal_jacobians,
+            pair_jacobians,
+            pair_hessians,
+        )
+        normal_hessians = pushforward_normal_hessians(
+            source.sample.normals,
+            source.normal_jacobians,
+            source.normal_hessians,
+            pair_jacobians,
+            pair_hessians,
+            pair_thirds,
+        )
+        sample = BoundaryVectorSample(
+            source.sample.query_indices,
+            source.sample.region_pairs,
+            source.sample.influence,
+            vectors,
+            source.sample.plane_distance,
+            normals,
+        )
+        for values in (
+            vectors,
+            normals,
+            vector_jacobians,
+            vector_hessians,
+            normal_jacobians,
+            normal_hessians,
+        ):
+            values.setflags(write=False)
+        return BoundaryVectorHessianSample(
+            sample, vector_jacobians, vector_hessians, normal_jacobians, normal_hessians
+        )

@@ -9,18 +9,13 @@ from src.worldgen.climate.model import CirculationSample
 from src.worldgen.field.axis import AxialCoordinateField
 from src.worldgen.field.differential import ScalarSample, VectorSample
 from src.worldgen.field.motion import RotationField
-from src.worldgen.geometry.vector import (
-    regularized_normalize,
-    regularized_normalize_with_jacobian,
-)
 
 
 @dataclass(frozen=True, slots=True)
 class CirculationConfig:
-    """Reference wind speed and smooth calm-region width around the axis."""
+    """Wind speed at unit distance from the axis and unit band magnitude."""
 
     base_speed_m_s: float = 10.0
-    axis_calm_radius_percent: float = 5.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,25 +48,20 @@ class CirculationBandField:
 
 @dataclass(frozen=True, slots=True)
 class ZonalWindField:
-    """Regularized Cartesian circulation whose strength follows zonal bands."""
+    """Cartesian circulation with raw rotational distance scaling and zonal bands."""
 
     rotation: RotationField
     bands: CirculationBandField
     base_speed_m_s: float
-    axis_calm_radius: float
 
     def sample_from_band(
         self, positions: np.ndarray, band_strength: np.ndarray
     ) -> np.ndarray:
-        """Compose supplied band strengths with the regularized rotation field."""
+        """Scale raw rotation velocities by supplied signed band strengths."""
         points = np.asarray(positions, dtype=np.float64)
         bands = np.asarray(band_strength, dtype=np.float64)
         rotational = self.rotation.sample(points)
-        values = regularized_normalize(
-            rotational,
-            self.axis_calm_radius,
-            multiplier=self.base_speed_m_s * bands[:, None],
-        )
+        values = self.base_speed_m_s * bands[:, None] * rotational
         values.setflags(write=False)
         return values
 
@@ -86,14 +76,10 @@ class ZonalWindField:
         band_sample = self.bands.sample_with_gradient(points)
         rotation_sample = self.rotation.sample_with_jacobian(points)
         rotational = rotation_sample.values
-        regularized, regularized_jacobian = regularized_normalize_with_jacobian(
-            rotational, self.axis_calm_radius
-        )
-        values = self.base_speed_m_s * band_sample.values[:, None] * regularized
+        values = self.base_speed_m_s * band_sample.values[:, None] * rotational
         jacobians = self.base_speed_m_s * (
-            band_sample.values[:, None, None]
-            * np.einsum("nij,njk->nik", regularized_jacobian, rotation_sample.jacobians)
-            + regularized[:, :, None] * band_sample.gradients[:, None, :]
+            band_sample.values[:, None, None] * rotation_sample.jacobians
+            + rotational[:, :, None] * band_sample.gradients[:, None, :]
         )
         return VectorSample(values, jacobians)
 

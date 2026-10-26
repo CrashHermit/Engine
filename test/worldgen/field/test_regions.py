@@ -8,6 +8,7 @@ from src.worldgen.field.regions import (
     build_warped_voronoi_field,
 )
 from src.worldgen.geometry.icosphere import generate_icosphere
+from test.worldgen.field.shear_fixtures import AnalyticShear
 
 
 def _field(seed: int = 2026):
@@ -53,13 +54,10 @@ def test_region_field_samples_sphere_centers_and_interior_points_directly():
 
 
 def test_warped_region_field_samples_ownership():
-    def translation_shear(plane_positions, iteration, axis, frequency_multiplier):
-        return np.full(len(plane_positions), (0.0, 1.0, 0.25)[axis])
-
     field = WarpedVoronoiField(
         warp=ShearWarpField(
             config=ShearWarpConfig(iterations=1, amplitude=1.0, gain=1.0),
-            shear=translation_shear,
+            shear=AnalyticShear("translation"),
         ),
         voronoi=VoronoiField3D(np.array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])),
     )

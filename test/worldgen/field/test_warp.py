@@ -3,6 +3,7 @@ import numpy as np
 from src.worldgen.field.noise import NoiseConfig
 from src.worldgen.field.noise_warp import build_noise_shear_warp
 from src.worldgen.field.warp import ShearWarpConfig, ShearWarpField
+from test.worldgen.field.shear_fixtures import AnalyticShear
 
 
 def test_noise_warped_voronoi_queries_are_deterministic_across_batches():
@@ -54,12 +55,9 @@ def test_noise_warped_voronoi_queries_are_deterministic_across_batches():
 
 
 def test_multiscale_shears_and_inverse_use_updated_coordinates():
-    def shear(plane_positions, iteration, axis, frequency_multiplier):
-        return frequency_multiplier * plane_positions[:, 0]
-
     field = ShearWarpField(
         ShearWarpConfig(iterations=2, amplitude=0.5, lacunarity=2.0, gain=0.5),
-        shear,
+        AnalyticShear("linear"),
     )
     positions = np.array([[1.0, 2.0, 3.0], [4.0, -2.0, 0.5]])
     warped = field.sample(positions)
@@ -77,14 +75,9 @@ def test_multiscale_shears_and_inverse_use_updated_coordinates():
 
 
 def test_nonlinear_shears_are_invertible_batch_independently_without_projection():
-    def shear(plane_positions, iteration, axis, frequency_multiplier):
-        return np.sin(frequency_multiplier * plane_positions[:, 0]) + 0.5 * np.cos(
-            frequency_multiplier * plane_positions[:, 1]
-        )
-
     field = ShearWarpField(
         ShearWarpConfig(iterations=4, amplitude=0.48, lacunarity=1.7, gain=0.65),
-        shear,
+        AnalyticShear("sinusoidal"),
     )
     positions = np.random.default_rng(812).uniform(-3.0, 3.0, (1307, 3))
     original = positions.copy()
@@ -112,14 +105,13 @@ def test_nonlinear_shears_are_invertible_batch_independently_without_projection(
 
 
 def test_shear_identity_cases_return_owned_writable_float64_copies():
-    def shear(plane_positions, iteration, axis, frequency_multiplier):
-        return plane_positions[:, 0]
-
     positions = np.array([[1, 2, 3], [-4, 5, 6]], dtype=np.int64)
     empty = np.empty((0, 3), dtype=np.int64)
     fields = (
-        ShearWarpField(ShearWarpConfig(iterations=0), shear),
-        ShearWarpField(ShearWarpConfig(iterations=3, amplitude=0.0), shear),
+        ShearWarpField(ShearWarpConfig(iterations=0), AnalyticShear("zero")),
+        ShearWarpField(
+            ShearWarpConfig(iterations=3, amplitude=0.0), AnalyticShear("zero")
+        ),
     )
     for field in fields:
         for transform in (field.sample, field.inverse):
@@ -177,28 +169,9 @@ def test_noise_warp_jacobians_match_finite_difference_and_inverse():
 
 
 def test_shear_forward_and_inverse_hessians_match_diagnostic_differences():
-    def shear_with_hessian(plane_positions, iteration, axis, frequency_multiplier):
-        x, y = plane_positions.T
-        offsets = 0.2 * x**2 + 0.3 * x * y - 0.1 * y**2
-        gradients = np.column_stack((0.4 * x + 0.3 * y, 0.3 * x - 0.2 * y))
-        hessians = np.broadcast_to(
-            [[0.4, 0.3], [0.3, -0.2]], (len(plane_positions), 2, 2)
-        ).copy()
-        return offsets, gradients, hessians
-
-    def shear_with_gradient(plane_positions, iteration, axis, frequency_multiplier):
-        offsets, gradients, _ = shear_with_hessian(
-            plane_positions, iteration, axis, frequency_multiplier
-        )
-        return offsets, gradients
-
     warp = ShearWarpField(
         ShearWarpConfig(iterations=2, amplitude=0.08, gain=0.7),
-        lambda points, iteration, axis, frequency_multiplier: shear_with_hessian(
-            points, iteration, axis, frequency_multiplier
-        )[0],
-        shear_with_gradient,
-        shear_with_hessian,
+        AnalyticShear("cubic_polynomial"),
     )
     points = np.array([[0.13, -0.21, 0.07], [-0.3, 0.11, 0.2]])
     epsilon = 2e-4
@@ -241,3 +214,87 @@ def test_shear_forward_and_inverse_hessians_match_diagnostic_differences():
         np.broadcast_to(np.eye(3), forward.jacobians.shape),
         atol=1e-12,
     )
+
+
+def test_cubic_shear_thirds_compose_with_inverse_to_identity():
+    warp = ShearWarpField(
+        ShearWarpConfig(iterations=2, amplitude=0.08, gain=0.7),
+        AnalyticShear("cubic_polynomial"),
+    )
+    points = np.array([[0.13, -0.21, 0.07], [-0.3, 0.11, 0.2]])
+    forward = warp.sample_with_third_derivatives(points)
+    inverse = warp.inverse_with_third_derivatives(forward.values)
+    j, h, t = forward.jacobians, forward.hessians, forward.third_derivatives
+    composed_h = np.einsum("nab,nbij->naij", inverse.jacobians, h)
+    composed_h += np.einsum("nabc,nbi,ncj->naij", inverse.hessians, j, j)
+    composed_t = np.einsum("nab,nbijk->naijk", inverse.jacobians, t)
+    composed_t += np.einsum("nabc,nbij,nck->naijk", inverse.hessians, h, j)
+    composed_t += np.einsum("nabc,nbik,ncj->naijk", inverse.hessians, h, j)
+    composed_t += np.einsum("nabc,nbi,ncjk->naijk", inverse.hessians, j, h)
+    composed_t += np.einsum(
+        "nabcd,nbi,ncj,ndk->naijk", inverse.third_derivatives, j, j, j
+    )
+    np.testing.assert_allclose(inverse.values, points, atol=1e-13)
+    np.testing.assert_allclose(
+        inverse.jacobians @ j, np.broadcast_to(np.eye(3), j.shape), atol=1e-13
+    )
+    np.testing.assert_allclose(composed_h, 0.0, atol=1e-13)
+    np.testing.assert_allclose(composed_t, 0.0, atol=1e-13)
+    step = 1e-5
+    for method, hessian in (
+        (warp.sample_with_third_derivatives, warp.sample_with_hessian),
+        (warp.inverse_with_third_derivatives, warp.inverse_with_hessian),
+    ):
+        result = method(points)
+        numerical = np.stack(
+            [
+                (
+                    hessian(points + step * axis).hessians
+                    - hessian(points - step * axis).hessians
+                )
+                / (2.0 * step)
+                for axis in np.eye(3)
+            ],
+            axis=-1,
+        )
+        np.testing.assert_allclose(
+            result.third_derivatives, numerical, rtol=3e-5, atol=3e-7
+        )
+        for a, b in ((2, 3), (3, 4)):
+            np.testing.assert_allclose(
+                result.third_derivatives,
+                result.third_derivatives.swapaxes(a, b),
+                atol=1e-13,
+            )
+        assert not result.third_derivatives.flags.writeable
+    empty = warp.sample_with_third_derivatives(np.empty((0, 3)))
+    assert empty.third_derivatives.shape == (0, 3, 3, 3, 3)
+
+
+def test_noise_shear_thirds_differentiate_each_plane_axis():
+    warp = build_noise_shear_warp(
+        NoiseConfig(octaves=1, base_frequency=0.7),
+        ShearWarpConfig(iterations=2, amplitude=0.13),
+        seed=87,
+    )
+    points = np.array([[0.13, -0.21, 0.07], [-0.3, 0.11, 0.2]])
+    step = 1e-3
+    for method, hessian in (
+        (warp.sample_with_third_derivatives, warp.sample_with_hessian),
+        (warp.inverse_with_third_derivatives, warp.inverse_with_hessian),
+    ):
+        actual = method(points)
+        numerical = np.stack(
+            [
+                (
+                    hessian(points + step * axis).hessians
+                    - hessian(points - step * axis).hessians
+                )
+                / (2.0 * step)
+                for axis in np.eye(3)
+            ],
+            axis=-1,
+        )
+        assert np.linalg.norm(actual.third_derivatives - numerical) < (
+            0.003 * np.linalg.norm(actual.third_derivatives)
+        )

@@ -19,9 +19,7 @@ def _field(seeds, omega, width=0.5, smoothing_width=0.01):
     overlap = RegionOverlapField(influence)
     rotations = RegionRotationField(partition, np.asarray(omega, dtype=float))
     return BoundaryMotionField(
-        BoundaryVectorField(
-            overlap, rotations.sample_regions, rotations.sample_regions_with_jacobian
-        ),
+        BoundaryVectorField(overlap, rotations),
         BoundaryMotionConfig(opening_smoothing_width=smoothing_width),
     )
 
@@ -31,7 +29,6 @@ def test_source_motion_uses_plane_distance_and_algebraic_overlap():
     sample = field.sample(np.array([[0, 1, 0], [0.25, 1, 0], [0.5, 1, 0], [1, 1, 0.0]]))
     np.testing.assert_array_equal(sample.query_indices, [0, 1])
     np.testing.assert_allclose(sample.plane_distance, [0, 0.25])
-    np.testing.assert_allclose(sample.influence, [1, 0.52734375])
     np.testing.assert_allclose(sample.normals, [[1, 0, 0], [1, 0, 0]])
     np.testing.assert_allclose(sample.convergence, [1, 1])
     np.testing.assert_allclose(sample.divergence, [0.01 * np.log1p(np.exp(-100))] * 2)

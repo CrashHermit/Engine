@@ -1,16 +1,28 @@
 """Compose algebraic region overlap with selected region vector fields."""
 
-from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Protocol
 
 import numpy as np
 
-from src.worldgen.field.differential import VectorSample
+from src.worldgen.field.differential import VectorHessianSample, VectorSample
 from src.worldgen.field.region_overlap import RegionOverlapField, RegionOverlapSample
 
 
-type RegionVectorSampler = Callable[[np.ndarray, np.ndarray], np.ndarray]
-type RegionVectorJacobianSampler = Callable[[np.ndarray, np.ndarray], VectorSample]
+class RegionVectorSource(Protocol):
+    """Region-indexed Cartesian vector field and its source derivatives."""
+
+    def sample_regions(
+        self, positions: np.ndarray, region_ids: np.ndarray
+    ) -> np.ndarray: ...
+
+    def sample_regions_with_jacobian(
+        self, positions: np.ndarray, region_ids: np.ndarray
+    ) -> VectorSample: ...
+
+    def sample_regions_with_hessian(
+        self, positions: np.ndarray, region_ids: np.ndarray
+    ) -> VectorHessianSample: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -38,6 +50,26 @@ class BoundaryVectorJacobianSample:
         self.normal_jacobians.setflags(write=False)
 
 
+@dataclass(frozen=True, slots=True)
+class BoundaryVectorHessianSample:
+    """Paired vectors and normals with source Jacobians and Hessians."""
+
+    sample: BoundaryVectorSample
+    jacobians: np.ndarray
+    hessians: np.ndarray
+    normal_jacobians: np.ndarray
+    normal_hessians: np.ndarray
+
+    def __post_init__(self) -> None:
+        for values in (
+            self.jacobians,
+            self.hessians,
+            self.normal_jacobians,
+            self.normal_hessians,
+        ):
+            values.setflags(write=False)
+
+
 def _unique_region_requests(
     overlap: RegionOverlapSample,
 ) -> tuple[np.ndarray, np.ndarray]:
@@ -60,12 +92,12 @@ def _vector_sample(
     ):
         values.setflags(write=False)
     return BoundaryVectorSample(
-        query_indices=overlap.query_indices,
-        region_pairs=overlap.region_pairs,
-        influence=overlap.influence,
-        vectors=vectors,
-        plane_distance=overlap.plane_distance,
-        normals=overlap.normals,
+        overlap.query_indices,
+        overlap.region_pairs,
+        overlap.influence,
+        vectors,
+        overlap.plane_distance,
+        overlap.normals,
     )
 
 
@@ -74,45 +106,29 @@ class BoundaryVectorField:
     """Evaluate region vectors selected by continuous pair overlap."""
 
     overlap: RegionOverlapField
-    sample_regions: RegionVectorSampler
-    sample_region_jacobians: RegionVectorJacobianSampler | None = None
+    vectors: RegionVectorSource
 
     def sample(self, positions: np.ndarray) -> BoundaryVectorSample:
-        """Return every active pair at arbitrary Cartesian positions."""
         points = np.asarray(positions, dtype=np.float64)
         return self.sample_from_overlap(points, self.overlap.sample(points))
-
-    def sample_owner_vectors(self, positions: np.ndarray) -> np.ndarray:
-        """Select each point's source vector without requiring caller region IDs."""
-        points = np.asarray(positions, dtype=np.float64)
-        owners = self.overlap.regions.partition.sample(points).owner_seed_id
-        values = self.sample_regions(points, owners)
-        values.setflags(write=False)
-        return values
-
-    def sample_owner_vectors_with_jacobian(self, positions: np.ndarray) -> VectorSample:
-        """Return ownership-selected vectors and their piecewise source Jacobians."""
-        points = np.asarray(positions, dtype=np.float64)
-        owners = self.overlap.regions.partition.sample(points).owner_seed_id
-        return self.sample_region_jacobians(points, owners)
 
     def sample_from_overlap(
         self, positions: np.ndarray, overlap: RegionOverlapSample
     ) -> BoundaryVectorSample:
-        """Reuse pair overlap and evaluate each requested query/region only once."""
         points = np.asarray(positions, dtype=np.float64)
         if len(overlap.query_indices) == 0:
             vectors = np.empty((0, 2, 3), dtype=np.float64)
         else:
             requests, inverse = _unique_region_requests(overlap)
-            vectors = self.sample_regions(points[requests[:, 0]], requests[:, 1])
+            vectors = self.vectors.sample_regions(
+                points[requests[:, 0]], requests[:, 1]
+            )
             vectors = vectors[inverse].reshape((-1, 2, 3))
         return _vector_sample(overlap, vectors)
 
     def sample_with_jacobian(
         self, positions: np.ndarray
     ) -> BoundaryVectorJacobianSample:
-        """Return paired vectors and analytic Jacobians without caller region IDs."""
         points = np.asarray(positions, dtype=np.float64)
         return self.sample_from_overlap_with_jacobian(
             points, self.overlap.sample(points)
@@ -121,14 +137,13 @@ class BoundaryVectorField:
     def sample_from_overlap_with_jacobian(
         self, positions: np.ndarray, overlap: RegionOverlapSample
     ) -> BoundaryVectorJacobianSample:
-        """Reuse one analytic vector evaluation for each unique query/region."""
         points = np.asarray(positions, dtype=np.float64)
         if len(overlap.query_indices) == 0:
             vectors = np.empty((0, 2, 3), dtype=np.float64)
             jacobians = np.empty((0, 2, 3, 3), dtype=np.float64)
         else:
             requests, inverse = _unique_region_requests(overlap)
-            sample = self.sample_region_jacobians(
+            sample = self.vectors.sample_regions_with_jacobian(
                 points[requests[:, 0]], requests[:, 1]
             )
             vectors = sample.values[inverse].reshape((-1, 2, 3))
@@ -137,4 +152,35 @@ class BoundaryVectorField:
             _vector_sample(overlap, vectors),
             jacobians,
             np.zeros((len(vectors), 3, 3), dtype=np.float64),
+        )
+
+    def sample_with_hessian(self, positions: np.ndarray) -> BoundaryVectorHessianSample:
+        points = np.asarray(positions, dtype=np.float64)
+        return self.sample_from_overlap_with_hessian(
+            points, self.overlap.sample(points)
+        )
+
+    def sample_from_overlap_with_hessian(
+        self, positions: np.ndarray, overlap: RegionOverlapSample
+    ) -> BoundaryVectorHessianSample:
+        points = np.asarray(positions, dtype=np.float64)
+        if len(overlap.query_indices) == 0:
+            vectors = np.empty((0, 2, 3), dtype=np.float64)
+            jacobians = np.empty((0, 2, 3, 3), dtype=np.float64)
+            hessians = np.empty((0, 2, 3, 3, 3), dtype=np.float64)
+        else:
+            requests, inverse = _unique_region_requests(overlap)
+            sample = self.vectors.sample_regions_with_hessian(
+                points[requests[:, 0]], requests[:, 1]
+            )
+            vectors = sample.values[inverse].reshape((-1, 2, 3))
+            jacobians = sample.jacobians[inverse].reshape((-1, 2, 3, 3))
+            hessians = sample.hessians[inverse].reshape((-1, 2, 3, 3, 3))
+        count = len(vectors)
+        return BoundaryVectorHessianSample(
+            _vector_sample(overlap, vectors),
+            jacobians,
+            hessians,
+            np.zeros((count, 3, 3), dtype=np.float64),
+            np.zeros((count, 3, 3, 3), dtype=np.float64),
         )

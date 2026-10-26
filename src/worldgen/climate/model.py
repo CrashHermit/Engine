@@ -21,10 +21,12 @@ class CirculationSample:
 
 @dataclass(frozen=True, slots=True)
 class ClimateSample:
-    """Independent circulation quantities and latitude-baseline temperature."""
+    """Circulation, latitude-baseline temperature, and dimensionless wetness."""
 
     circulation: CirculationSample
     temperature_c: np.ndarray
+    wetness: np.ndarray
 
     def __post_init__(self) -> None:
         self.temperature_c.setflags(write=False)
+        self.wetness.setflags(write=False)

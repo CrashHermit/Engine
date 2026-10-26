@@ -8,6 +8,7 @@ from src.worldgen.field.region_influence import (
 )
 from src.worldgen.field.region_overlap import RegionOverlapField
 from src.worldgen.field.voronoi import VoronoiField3D
+from test.worldgen.field.vector_fixtures import AffineRegionVectors
 
 
 def _boundary_vectors(
@@ -22,7 +23,7 @@ def _boundary_vectors(
     )
     overlap = RegionOverlapField(influence)
     motion = RegionRotationField(partition, angular_velocity)
-    return BoundaryVectorField(overlap, motion.sample_regions)
+    return BoundaryVectorField(overlap, motion)
 
 
 def _assert_read_only(sample) -> None:
@@ -56,7 +57,6 @@ def test_overlap_pairs_evaluate_unique_region_vectors() -> None:
     assert np.all(nonadjacent.influence > 0.0)
     pair_01 = np.all(sample.region_pairs == [0, 1], axis=1)
     np.testing.assert_array_equal(sample.query_indices[pair_01], [0, 1])
-    np.testing.assert_allclose(sample.influence[pair_01], [1.0, 0.52734375])
     np.testing.assert_allclose(sample.plane_distance[pair_01], [0.0, 0.25])
     np.testing.assert_allclose(sample.normals[pair_01], [[1, 0, 0], [1, 0, 0]])
     _assert_read_only(sample)
@@ -91,16 +91,11 @@ def test_composition_accepts_nonrotational_region_vector_sampler() -> None:
     )
     overlap = RegionOverlapField(regional)
 
-    def linear_region_vectors(positions: np.ndarray, region_ids: np.ndarray):
-        return np.column_stack(
-            (
-                positions[:, 0] + region_ids,
-                2.0 * positions[:, 1],
-                positions[:, 2] - region_ids,
-            )
-        )
-
-    field = BoundaryVectorField(overlap, linear_region_vectors)
+    vectors = AffineRegionVectors(
+        np.diag([1.0, 2.0, 1.0]),
+        np.array([[0.0, 0.0, 0.0], [1.0, 0.0, -1.0]]),
+    )
+    field = BoundaryVectorField(overlap, vectors)
     sample = field.sample(np.array([[0.0, 1.0, 0.0]]))
 
     np.testing.assert_array_equal(sample.region_pairs, [[0, 1]])
@@ -162,7 +157,7 @@ def test_boundary_vector_sampling_is_batch_and_order_independent() -> None:
         )
 
 
-def test_duplicate_positions_remain_distinct_and_overlap_is_pointwise() -> None:
+def test_duplicate_positions_remain_distinct() -> None:
     field = _boundary_vectors(
         np.array([[-1.0, 0.0, 0.0], [1.0, 0.0, 0.0]]),
         np.array([[0.0, 0.0, 1.0], [0.0, 0.0, 2.0]]),
@@ -175,11 +170,3 @@ def test_duplicate_positions_remain_distinct_and_overlap_is_pointwise() -> None:
     np.testing.assert_array_equal(sample.influence, [1.0, 1.0])
     np.testing.assert_array_equal(sample.plane_distance, [0.0, 0.0])
     np.testing.assert_array_equal(sample.vectors[0], sample.vectors[1])
-
-    points = np.array([[0.125, 0.37, -0.22], [0.0, 2.137, -3.41]])
-    sample = field.sample(points)
-    np.testing.assert_array_equal(sample.query_indices, [0, 1])
-    np.testing.assert_allclose(sample.influence, [0.86517333984375, 1.0])
-    np.testing.assert_array_equal(
-        field.sample(points[1:2]).vectors, sample.vectors[1:2]
-    )

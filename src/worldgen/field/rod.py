@@ -6,13 +6,21 @@ import numpy as np
 from numba import njit, prange
 from numba.extending import register_jitable
 
-from src.worldgen.field.compose import ScalarSampler
-from src.worldgen.field.differential import ScalarSample, ScalarGradientSampler
+from src.worldgen.field.differential import (
+    ScalarSample,
+    ScalarHessianSample,
+    compose_scalar_hessian_sample,
+    multiply_scalar_hessian_samples,
+    positive_power_scalar_hessian_sample,
+    scale_scalar_hessian_sample,
+)
+from src.worldgen.field.protocols import ScalarField
 from src.worldgen.utilities.curves import (
     smoothstep,
     smoothstep_derivative,
     smoothstep_scalar,
     smoothstep_derivative_scalar,
+    smoothstep_second_derivative,
 )
 
 
@@ -36,6 +44,99 @@ def rod_coordinates_with_gradient(
     return (
         ScalarSample(axial, axial_gradient),
         ScalarSample(radial_squared, radial_squared_gradient),
+    )
+
+
+def rod_coordinates_with_hessian(
+    positions: np.ndarray, direction: np.ndarray
+) -> tuple[ScalarHessianSample, ScalarHessianSample]:
+    """Return axial and squared radial coordinates through second order."""
+    axial, radial = rod_coordinates_with_gradient(positions, direction)
+    count = len(positions)
+    return (
+        ScalarHessianSample(axial.values, axial.gradients, np.zeros((count, 3, 3))),
+        ScalarHessianSample(
+            radial.values,
+            radial.gradients,
+            np.broadcast_to(
+                2.0 * (np.eye(3) - np.outer(direction, direction)), (count, 3, 3)
+            ),
+        ),
+    )
+
+
+def _smoothstep_with_hessian(sample: ScalarHessianSample) -> ScalarHessianSample:
+    return compose_scalar_hessian_sample(
+        sample,
+        smoothstep(sample.values),
+        smoothstep_derivative(sample.values),
+        smoothstep_second_derivative(sample.values),
+    )
+
+
+def rod_axial_gate_with_hessian(
+    axial: ScalarHessianSample,
+    *,
+    length: ScalarHessianSample,
+    taper_fraction: float,
+) -> ScalarHessianSample:
+    """Compose the two axial tapers, including a spatially varying length."""
+    start = scale_scalar_hessian_sample(
+        multiply_scalar_hessian_samples(
+            axial, positive_power_scalar_hessian_sample(length, -1.0)
+        ),
+        1.0 / taper_fraction,
+    )
+    end = ScalarHessianSample(
+        1.0 / taper_fraction - start.values, -start.gradients, -start.hessians
+    )
+    return multiply_scalar_hessian_samples(
+        _smoothstep_with_hessian(start), _smoothstep_with_hessian(end)
+    )
+
+
+def rod_relief_with_hessian(
+    axial: ScalarHessianSample,
+    radial_squared: ScalarHessianSample,
+    *,
+    width: ScalarHessianSample,
+    length: ScalarHessianSample,
+    height: ScalarHessianSample,
+    taper_fraction: float = 0.1,
+    profile_power: float = 3.0,
+) -> ScalarHessianSample:
+    """Compose radial relief and axial support with analytic parameter fields.
+
+    Global C2 radial joins require a profile power greater than two.
+    Lower powers retain the existing zero exterior derivative convention.
+    """
+    squared_fraction = multiply_scalar_hessian_samples(
+        radial_squared, positive_power_scalar_hessian_sample(width, -2.0)
+    )
+    base = ScalarHessianSample(
+        1.0 - squared_fraction.values,
+        -squared_fraction.gradients,
+        -squared_fraction.hessians,
+    )
+    active = base.values > 0.0
+    first = np.zeros(len(base.values))
+    second = np.zeros(len(base.values))
+    if profile_power != 0.0:
+        first[active] = profile_power * base.values[active] ** (profile_power - 1.0)
+        if profile_power != 1.0:
+            second[active] = (
+                profile_power
+                * (profile_power - 1.0)
+                * base.values[active] ** (profile_power - 2.0)
+            )
+    radial = compose_scalar_hessian_sample(
+        base, np.maximum(base.values, 0.0) ** profile_power, first, second
+    )
+    gate = rod_axial_gate_with_hessian(
+        axial, length=length, taper_fraction=taper_fraction
+    )
+    return multiply_scalar_hessian_samples(
+        height, multiply_scalar_hessian_samples(radial, gate)
     )
 
 
@@ -99,10 +200,10 @@ def _rod_shape(
     axial = (x * direction[0] + z * direction[2]) + y * direction[1]
     radial_squared = max(squared_norm - axial * axial, 0.0)
     radial_base = max(1.0 - radial_squared / (width * width), 0.0)
-    # NumPy squares the common quadratic profile directly rather than using pow.
+    # Avoid a general power operation for the default C2 radial profile.
     radial = (
-        radial_base * radial_base
-        if profile_power == 2.0
+        radial_base * radial_base * radial_base
+        if profile_power == 3.0
         else radial_base**profile_power
     )
     taper_width = length * taper_fraction
@@ -218,7 +319,11 @@ def _rod_values_with_gradient(
             end_derivative = smoothstep_derivative_scalar(end_input)
             radial_slope = 0.0
             if profile_power != 0.0:
-                radial_slope = radial_base ** (profile_power - 1.0)
+                radial_slope = (
+                    radial_base * radial_base
+                    if profile_power == 3.0
+                    else radial_base ** (profile_power - 1.0)
+                )
             for axis in range(3):
                 direction = directions[rod, axis]
                 width_gradient = widths[rod] * width_multiplier_gradient[i, axis]
@@ -334,9 +439,9 @@ def rod_relief(
     length: float | np.ndarray,
     height: float | np.ndarray,
     taper_fraction: float = 0.1,
-    profile_power: float = 2.0,
+    profile_power: float = 3.0,
 ) -> np.ndarray:
-    """Evaluate a compact radial mound with smoothly tapered axial ends."""
+    """Evaluate a compact mound with C2 radial and axial joins by default."""
     axial = np.asarray(axial, dtype=np.float64)
     radial_squared = np.asarray(radial_squared, dtype=np.float64)
     radial = (
@@ -349,20 +454,64 @@ def rod_relief(
 
 @dataclass(frozen=True, slots=True)
 class RodScalarField:
-    """Additive scalar field formed by finite rods extending from the origin."""
+    """Additive scalar field formed by finite rods extending from the origin.
+
+    The default cubic radial falloff has C2 support joins. Custom powers
+    greater than two retain that property; parameter fields supply their
+    own smoothness.
+    """
 
     directions: np.ndarray
     widths: np.ndarray
     lengths: np.ndarray
     heights: np.ndarray
     taper_fraction: float = 0.1
-    profile_power: float = 2.0
-    sample_width_multiplier: ScalarSampler | None = None
-    sample_length_multiplier: ScalarSampler | None = None
-    sample_height_multiplier: ScalarSampler | None = None
-    sample_width_multiplier_gradient: ScalarGradientSampler | None = None
-    sample_length_multiplier_gradient: ScalarGradientSampler | None = None
-    sample_height_multiplier_gradient: ScalarGradientSampler | None = None
+    profile_power: float = 3.0
+    width_multiplier: ScalarField | None = None
+    length_multiplier: ScalarField | None = None
+    height_multiplier: ScalarField | None = None
+
+    def sample_with_hessian(self, positions: np.ndarray) -> ScalarHessianSample:
+        """Sample analytic XYZ Hessians without a mesh or probing neighborhood."""
+        query = np.asarray(positions, dtype=np.float64)
+        count = len(query)
+        values = np.zeros(count)
+        gradients = np.zeros((count, 3))
+        hessians = np.zeros((count, 3, 3))
+        if count == 0 or len(self.directions) == 0:
+            return ScalarHessianSample(values, gradients, hessians)
+        multipliers = []
+        for field in (
+            self.width_multiplier,
+            self.length_multiplier,
+            self.height_multiplier,
+        ):
+            if field is None:
+                multipliers.append(
+                    ScalarHessianSample(
+                        np.ones(count),
+                        np.broadcast_to(0.0, (count, 3)),
+                        np.broadcast_to(0.0, (count, 3, 3)),
+                    )
+                )
+            else:
+                multipliers.append(field.sample_with_hessian(query))
+        width, length, height = multipliers
+        for index, direction in enumerate(self.directions):
+            axial, radial = rod_coordinates_with_hessian(query, direction)
+            sample = rod_relief_with_hessian(
+                axial,
+                radial,
+                width=scale_scalar_hessian_sample(width, self.widths[index]),
+                length=scale_scalar_hessian_sample(length, self.lengths[index]),
+                height=scale_scalar_hessian_sample(height, self.heights[index]),
+                taper_fraction=self.taper_fraction,
+                profile_power=self.profile_power,
+            )
+            values += sample.values
+            gradients += sample.gradients
+            hessians += sample.hessians
+        return ScalarHessianSample(values, gradients, hessians)
 
     def sample_with_gradient(self, positions: np.ndarray) -> ScalarSample:
         """Evaluate rod relief and its exact Cartesian gradient."""
@@ -375,12 +524,12 @@ class RodScalarField:
             )
 
         multipliers = []
-        for value_sampler, gradient_sampler in (
-            (self.sample_width_multiplier, self.sample_width_multiplier_gradient),
-            (self.sample_length_multiplier, self.sample_length_multiplier_gradient),
-            (self.sample_height_multiplier, self.sample_height_multiplier_gradient),
+        for field in (
+            self.width_multiplier,
+            self.length_multiplier,
+            self.height_multiplier,
         ):
-            if value_sampler is None:
+            if field is None:
                 multipliers.append(
                     ScalarSample(
                         np.broadcast_to(1.0, (count,)),
@@ -388,7 +537,7 @@ class RodScalarField:
                     )
                 )
             else:
-                multipliers.append(gradient_sampler(query))
+                multipliers.append(field.sample_with_gradient(query))
         width_multiplier, length_multiplier, height_multiplier = multipliers
         kernel = _rod_gradients_serial
         if count >= 64 and count * len(self.directions) >= _PARALLEL_ROD_WORK:
@@ -429,21 +578,15 @@ class RodScalarField:
             values.setflags(write=False)
             return values
 
-        width_multiplier = (
-            self.sample_width_multiplier(query)
-            if self.sample_width_multiplier is not None
-            else 1.0
-        )
-        length_multiplier = (
-            self.sample_length_multiplier(query)
-            if self.sample_length_multiplier is not None
-            else 1.0
-        )
-        height_multiplier = (
-            self.sample_height_multiplier(query)
-            if self.sample_height_multiplier is not None
-            else 1.0
-        )
+        multipliers = [
+            field.sample(query) if field is not None else 1.0
+            for field in (
+                self.width_multiplier,
+                self.length_multiplier,
+                self.height_multiplier,
+            )
+        ]
+        width_multiplier, length_multiplier, height_multiplier = multipliers
         kernel = _rod_values_serial
         if count >= 64 and count * len(self.directions) >= _PARALLEL_ROD_WORK:
             kernel = _rod_values_parallel

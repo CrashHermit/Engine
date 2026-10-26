@@ -6,6 +6,7 @@ import numpy as np
 from numba import njit, prange
 from numba.extending import register_jitable
 
+from src.worldgen.field.differential import ScalarHessianSample
 from src.worldgen.field.region_influence import (
     RegionInfluenceField,
     RegionInfluenceSample,
@@ -111,6 +112,14 @@ class RegionOverlapSample:
 
 
 @dataclass(frozen=True, slots=True)
+class RegionOverlapHessianSample:
+    """Sparse pair overlap records and influence derivatives."""
+
+    sample: RegionOverlapSample
+    influence: ScalarHessianSample
+
+
+@dataclass(frozen=True, slots=True)
 class RegionOverlapField:
     """Compose every positive pair product without constructing face geometry."""
 
@@ -157,4 +166,43 @@ class RegionOverlapField:
             influence=influence,
             plane_distance=plane_distance,
             normals=normals,
+        )
+
+    def sample_with_hessian(self, positions: np.ndarray) -> RegionOverlapHessianSample:
+        """Sample sparse overlap values and their Cartesian Hessians."""
+        regions, gradients, hessians = self.regions.sample_with_hessian(positions)
+        return self.sample_from_regions_with_hessian(regions, gradients, hessians)
+
+    def sample_from_regions_with_hessian(
+        self,
+        sample: RegionInfluenceSample,
+        membership_gradients: np.ndarray,
+        membership_hessians: np.ndarray,
+    ) -> RegionOverlapHessianSample:
+        """Reuse memberships and their derivatives for sparse pair products."""
+        overlap = self.sample_from_regions(sample)
+        query = overlap.query_indices
+        region_a = overlap.region_pairs[:, 0]
+        region_b = overlap.region_pairs[:, 1]
+        weights = sample.weights
+        gradients_a = membership_gradients[query, region_a]
+        gradients_b = membership_gradients[query, region_b]
+        hessians_a = membership_hessians[query, region_a]
+        hessians_b = membership_hessians[query, region_b]
+        weight_a = weights[query, region_a]
+        weight_b = weights[query, region_b]
+        gradients = 4.0 * (
+            gradients_a * weight_b[:, None] + gradients_b * weight_a[:, None]
+        )
+        hessians = 4.0 * (
+            hessians_a * weight_b[:, None, None]
+            + hessians_b * weight_a[:, None, None]
+            + np.einsum("ni,nj->nij", gradients_a, gradients_b)
+            + np.einsum("ni,nj->nij", gradients_b, gradients_a)
+        )
+        gradients.setflags(write=False)
+        hessians.setflags(write=False)
+        return RegionOverlapHessianSample(
+            sample=overlap,
+            influence=ScalarHessianSample(overlap.influence, gradients, hessians),
         )

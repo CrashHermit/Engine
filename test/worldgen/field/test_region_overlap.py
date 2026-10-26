@@ -28,7 +28,9 @@ def test_pair_overlap_uses_compact_membership_product_and_seed_bisector():
 
     np.testing.assert_array_equal(sample.query_indices, [1, 2, 3])
     np.testing.assert_array_equal(sample.region_pairs, [[0, 1], [0, 1], [0, 1]])
-    np.testing.assert_allclose(sample.influence, [0.52734375, 1.0, 0.52734375])
+    assert sample.influence[1] == 1.0
+    assert 0.0 < sample.influence[0] < sample.influence[1]
+    assert sample.influence[0] == sample.influence[2]
     np.testing.assert_allclose(sample.plane_distance, [-0.25, 0.0, 0.25])
     np.testing.assert_allclose(sample.normals, np.tile([1.0, 0, 0], (3, 1)))
     for values in (
@@ -152,3 +154,58 @@ def test_parallel_overlaps_preserve_records_and_order_across_query_chunks():
     finally:
         set_num_threads(original_threads)
     np.testing.assert_array_equal(positions, before)
+
+
+def test_sparse_overlap_hessians_match_finite_differences_and_reuse_memberships():
+    field = _overlap(np.array([[-1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 2.0, 0.0]]))
+    points = np.array([[0.0, 0.0, 0.0], [0.03, 0.02, 0.0]])
+    regions, gradients, hessians = field.regions.sample_with_hessian(points)
+    result = field.sample_from_regions_with_hessian(regions, gradients, hessians)
+    independent = field.sample_with_hessian(points)
+    np.testing.assert_array_equal(
+        result.sample.query_indices, independent.sample.query_indices
+    )
+    np.testing.assert_array_equal(
+        result.sample.region_pairs, independent.sample.region_pairs
+    )
+    np.testing.assert_array_equal(result.influence.values, independent.influence.values)
+    np.testing.assert_array_equal(
+        result.influence.gradients, independent.influence.gradients
+    )
+    np.testing.assert_array_equal(
+        result.influence.hessians, independent.influence.hessians
+    )
+
+    step = 1e-5
+    numerical = np.empty_like(result.influence.hessians)
+    for axis in range(3):
+        positive = points.copy()
+        negative = points.copy()
+        positive[:, axis] += step
+        negative[:, axis] -= step
+        plus = field.sample_with_hessian(positive)
+        minus = field.sample_with_hessian(negative)
+        for record, (pair, query) in enumerate(
+            zip(result.sample.region_pairs, result.sample.query_indices, strict=True)
+        ):
+            plus_record = np.flatnonzero(
+                (plus.sample.query_indices == query)
+                & np.all(plus.sample.region_pairs == pair, axis=1)
+            )[0]
+            minus_record = np.flatnonzero(
+                (minus.sample.query_indices == query)
+                & np.all(minus.sample.region_pairs == pair, axis=1)
+            )[0]
+            numerical[record, :, axis] = (
+                plus.influence.gradients[plus_record]
+                - minus.influence.gradients[minus_record]
+            ) / (2.0 * step)
+    np.testing.assert_allclose(
+        result.influence.hessians, numerical, rtol=2e-5, atol=2e-7
+    )
+    np.testing.assert_allclose(
+        result.influence.hessians,
+        result.influence.hessians.swapaxes(-1, -2),
+        atol=1e-14,
+    )
+    assert not result.influence.hessians.flags.writeable

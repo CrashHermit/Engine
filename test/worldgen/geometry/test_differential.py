@@ -5,8 +5,10 @@ from src.worldgen.geometry.differential import (
     pullback_normals,
     pullback_vectors,
     pushforward_covectors,
+    pushforward_normal_hessians,
     pushforward_normal_jacobians,
     pushforward_normals,
+    pushforward_vector_hessians,
     pushforward_vector_jacobians,
     pushforward_vectors,
 )
@@ -193,3 +195,34 @@ def test_pushforward_derivative_helpers_match_finite_difference_diagnostics():
     )
     np.testing.assert_allclose(analytic_vector[0], vector_finite, atol=2e-9)
     np.testing.assert_allclose(analytic_normal[0], normal_finite, atol=2e-9)
+
+
+def test_hessian_transport_broadcasts_query_maps_across_paired_regions():
+    query_count, pair_count = 4, 2
+    vectors = np.arange(query_count * pair_count * 3, dtype=float).reshape(
+        query_count, pair_count, 3
+    )
+    jacobians = np.broadcast_to(np.eye(3), (query_count, pair_count, 3, 3))
+    hessians = np.zeros((query_count, pair_count, 3, 3, 3))
+    map_jacobians = np.broadcast_to(np.eye(3), (query_count, 3, 3))
+    map_hessians = np.zeros((query_count, 3, 3, 3))
+    map_thirds = np.zeros((query_count, 3, 3, 3, 3))
+    vector_result = pushforward_vector_hessians(
+        vectors, jacobians, hessians, map_jacobians, map_hessians, map_thirds
+    )
+    assert vector_result.shape == (query_count, pair_count, 3, 3, 3)
+    np.testing.assert_array_equal(vector_result, hessians)
+
+    normals = np.broadcast_to([0.3, 0.4, 0.8], (query_count, pair_count, 3))
+    normal_jacobians = np.zeros((query_count, pair_count, 3, 3))
+    normal_hessians = np.zeros((query_count, pair_count, 3, 3, 3))
+    normal_result = pushforward_normal_hessians(
+        normals,
+        normal_jacobians,
+        normal_hessians,
+        map_jacobians,
+        map_hessians,
+        map_thirds,
+    )
+    assert normal_result.shape == (query_count, pair_count, 3, 3, 3)
+    np.testing.assert_array_equal(normal_result, normal_hessians)

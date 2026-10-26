@@ -7,7 +7,11 @@ from numba import njit, prange
 from numba.extending import register_jitable
 
 from src.worldgen.field.voronoi import VoronoiField3D, VoronoiSample
-from src.worldgen.utilities.curves import clamp_unit, smoothstep_scalar
+from src.worldgen.utilities.curves import (
+    smoothstep_derivative_scalar,
+    smoothstep_scalar,
+    smoothstep_second_derivative_scalar,
+)
 
 
 @register_jitable(inline="always")
@@ -63,12 +67,12 @@ def _membership_products_with_gradient(
                 - distances_squared[query_index, region_b]
             ) * (0.5 * inverse_pair_separations[pair_index])
             scaled_distance = plane_distance / (2.0 * half_width)
-            x_a = clamp_unit(0.5 - scaled_distance)
-            x_b = clamp_unit(0.5 + scaled_distance)
+            x_a = 0.5 - scaled_distance
+            x_b = 0.5 + scaled_distance
             factor_a = smoothstep_scalar(x_a)
             factor_b = smoothstep_scalar(x_b)
-            derivative_a = -6.0 * x_a * (1.0 - x_a) / (2.0 * half_width)
-            derivative_b = 6.0 * x_b * (1.0 - x_b) / (2.0 * half_width)
+            derivative_a = -smoothstep_derivative_scalar(x_a) / (2.0 * half_width)
+            derivative_b = smoothstep_derivative_scalar(x_b) / (2.0 * half_width)
             for axis in range(3):
                 normal_component = pair_normals[pair_index, axis]
                 membership_gradients[query_index, region_a, axis] = (
@@ -86,6 +90,90 @@ def _membership_products_with_gradient(
             memberships[query_index, region_a] *= factor_a
             memberships[query_index, region_b] *= factor_b
     return memberships, membership_gradients
+
+
+@register_jitable(inline="always")
+def _membership_products_with_hessian(
+    distances_squared: np.ndarray,
+    region_pairs: np.ndarray,
+    pair_normals: np.ndarray,
+    inverse_pair_separations: np.ndarray,
+    half_width: float,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Evaluate regional products and their Cartesian Hessians."""
+    query_count, seed_count = distances_squared.shape
+    memberships = np.empty((query_count, seed_count), dtype=np.float64)
+    gradients = np.empty((query_count, seed_count, 3), dtype=np.float64)
+    hessians = np.empty((query_count, seed_count, 3, 3), dtype=np.float64)
+    for query_index in prange(query_count):
+        for region_index in range(seed_count):
+            memberships[query_index, region_index] = 1.0
+            for axis_i in range(3):
+                gradients[query_index, region_index, axis_i] = 0.0
+                for axis_j in range(3):
+                    hessians[query_index, region_index, axis_i, axis_j] = 0.0
+        for pair_index in range(len(region_pairs)):
+            region_a = region_pairs[pair_index, 0]
+            region_b = region_pairs[pair_index, 1]
+            plane_distance = (
+                distances_squared[query_index, region_a]
+                - distances_squared[query_index, region_b]
+            ) * (0.5 * inverse_pair_separations[pair_index])
+            scaled_distance = plane_distance / (2.0 * half_width)
+            for side in range(2):
+                region = region_a if side == 0 else region_b
+                sign = -1.0 if side == 0 else 1.0
+                x = 0.5 + sign * scaled_distance
+                factor = smoothstep_scalar(x)
+                first = sign * smoothstep_derivative_scalar(x) / (2.0 * half_width)
+                second = smoothstep_second_derivative_scalar(x) / (
+                    4.0 * half_width * half_width
+                )
+                old_value = memberships[query_index, region]
+                for axis_i in range(3):
+                    normal_i = pair_normals[pair_index, axis_i]
+                    old_gradient_i = gradients[query_index, region, axis_i]
+                    for axis_j in range(3):
+                        normal_j = pair_normals[pair_index, axis_j]
+                        hessians[query_index, region, axis_i, axis_j] = (
+                            hessians[query_index, region, axis_i, axis_j] * factor
+                            + old_gradient_i * first * normal_j
+                            + gradients[query_index, region, axis_j] * first * normal_i
+                            + old_value * second * normal_i * normal_j
+                        )
+                for axis in range(3):
+                    gradients[query_index, region, axis] = (
+                        gradients[query_index, region, axis] * factor
+                        + old_value * first * pair_normals[pair_index, axis]
+                    )
+                memberships[query_index, region] = old_value * factor
+    return memberships, gradients, hessians
+
+
+@njit(cache=True)
+def _membership_hessians_serial(
+    distances_squared: np.ndarray,
+    region_pairs: np.ndarray,
+    normals: np.ndarray,
+    inverse_separations: np.ndarray,
+    width: float,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    return _membership_products_with_hessian(
+        distances_squared, region_pairs, normals, inverse_separations, width
+    )
+
+
+@njit(cache=True, parallel=True)
+def _membership_hessians_parallel(
+    distances_squared: np.ndarray,
+    region_pairs: np.ndarray,
+    normals: np.ndarray,
+    inverse_separations: np.ndarray,
+    width: float,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    return _membership_products_with_hessian(
+        distances_squared, region_pairs, normals, inverse_separations, width
+    )
 
 
 # Separate entry points give the serial and parallel variants distinct cache keys.
@@ -196,6 +284,60 @@ class RegionInfluenceField:
     ) -> tuple[RegionInfluenceSample, np.ndarray]:
         """Sample normalized memberships and analytic Cartesian gradients."""
         return self.sample_from_voronoi_with_gradient(self.partition.sample(positions))
+
+    def sample_with_hessian(
+        self, positions: np.ndarray
+    ) -> tuple[RegionInfluenceSample, np.ndarray, np.ndarray]:
+        """Sample normalized memberships and analytic Cartesian Hessians."""
+        return self.sample_from_voronoi_with_hessian(self.partition.sample(positions))
+
+    def sample_from_voronoi_with_hessian(
+        self, sample: VoronoiSample
+    ) -> tuple[RegionInfluenceSample, np.ndarray, np.ndarray]:
+        """Derive membership Hessians from shared squared seed distances."""
+        query_count = len(sample.distances_squared)
+        kernel = _membership_hessians_serial
+        if (
+            query_count >= 64
+            and query_count * len(self.region_pairs) >= _PARALLEL_PAIR_WORK
+        ):
+            kernel = _membership_hessians_parallel
+        memberships, membership_gradients, membership_hessians = kernel(
+            sample.distances_squared,
+            self.region_pairs,
+            self.pair_normals,
+            self.inverse_pair_separations,
+            self.config.transition_half_width,
+        )
+        totals = np.sum(memberships, axis=1, keepdims=True)
+        total_gradients = np.sum(membership_gradients, axis=1, keepdims=True)
+        total_hessians = np.sum(membership_hessians, axis=1, keepdims=True)
+        weights = memberships / totals
+        gradients = (
+            membership_gradients - weights[:, :, None] * total_gradients
+        ) / totals[:, :, None]
+        hessians = membership_hessians / totals[:, :, None, None]
+        hessians -= (
+            np.einsum("nri,nrj->nrij", membership_gradients, total_gradients)
+            + np.einsum("nri,nrj->nrij", total_gradients, membership_gradients)
+        ) / (totals[:, :, None, None] ** 2)
+        hessians -= (
+            weights[:, :, None, None] * total_hessians / totals[:, :, None, None]
+        )
+        hessians += (
+            2.0
+            * weights[:, :, None, None]
+            * np.einsum("nri,nrj->nrij", total_gradients, total_gradients)
+            / (totals[:, :, None, None] ** 2)
+        )
+        weights.setflags(write=False)
+        gradients.setflags(write=False)
+        hessians.setflags(write=False)
+        return (
+            RegionInfluenceSample(voronoi=sample, weights=weights),
+            gradients,
+            hessians,
+        )
 
     def sample_from_voronoi_with_gradient(
         self, sample: VoronoiSample

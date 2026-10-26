@@ -1,21 +1,21 @@
 import numpy as np
 
 from src.worldgen.field.noise import (
+    NoiseConfig,
+    NoiseField,
+    fbm,
     fbm_with_gradient,
     fbm_with_hessian,
+    fbm_with_third_derivatives,
+    noise_multiplier,
     noise_multiplier_with_gradient,
     noise_multiplier_with_hessian,
+    normalized_noise,
     normalized_noise_with_gradient,
     normalized_noise_with_hessian,
-    sample_vector_noise_with_jacobian,
-)
-
-from src.worldgen.field.noise import (
-    NoiseConfig,
-    fbm,
-    noise_multiplier,
-    normalized_noise,
+    normalized_noise_with_third_derivatives,
     sample_vector_noise,
+    sample_vector_noise_with_jacobian,
 )
 
 
@@ -265,3 +265,106 @@ def test_noise_hessians_match_diagnostic_gradient_differences():
     assert multiplier.hessians.shape == (len(points), 3, 3)
     np.testing.assert_allclose(multiplier.gradients, multiplier_gradient.gradients)
     assert not sample.hessians.flags.writeable
+
+
+def test_normalized_noise_respects_backend_range_and_third_order_parity():
+    positions = np.random.default_rng(713).uniform(-1.4, 1.4, size=(4096, 3))
+    config = NoiseConfig(octaves=4, base_frequency=0.9, persistence=0.55)
+    seed = 1234567890123
+    third = normalized_noise_with_third_derivatives(positions, config, seed=seed)
+    values = normalized_noise(positions, config, seed=seed)
+    gradient = normalized_noise_with_gradient(positions, config, seed=seed)
+    hessian = normalized_noise_with_hessian(positions, config, seed=seed)
+
+    amplitude_bound = sum(
+        abs(config.persistence) ** octave for octave in range(config.octaves)
+    )
+    raw = fbm(
+        positions,
+        seed=seed,
+        octaves=config.octaves,
+        base_frequency=config.base_frequency,
+        lacunarity=config.lacunarity,
+        persistence=config.persistence,
+    )
+    assert np.all(raw >= -amplitude_bound)
+    assert np.all(raw <= amplitude_bound)
+    assert np.all((third.values >= 0.0) & (third.values <= 1.0))
+    np.testing.assert_array_equal(third.values, values)
+    np.testing.assert_array_equal(third.gradients, gradient.gradients)
+    np.testing.assert_array_equal(third.hessians, hessian.hessians)
+    assert third.third_derivatives.shape == (len(positions), 3, 3, 3)
+    # Native tensors are float32; octave frequency cubing amplifies rounding.
+    symmetry_atol = (
+        8 * np.finfo(np.float32).eps * np.max(np.abs(third.third_derivatives))
+    )
+    np.testing.assert_allclose(
+        third.third_derivatives,
+        third.third_derivatives.transpose(0, 1, 3, 2),
+        rtol=0.0,
+        atol=symmetry_atol,
+    )
+    np.testing.assert_allclose(
+        third.third_derivatives,
+        third.third_derivatives.transpose(0, 2, 1, 3),
+        rtol=0.0,
+        atol=symmetry_atol,
+    )
+    assert not third.values.flags.writeable
+    assert not third.gradients.flags.writeable
+    assert not third.hessians.flags.writeable
+    assert not third.third_derivatives.flags.writeable
+
+
+def test_noise_third_derivatives_match_hessian_differences_and_noise_field():
+    points = _positions()[:4]
+    config = NoiseConfig(octaves=3, base_frequency=1.1)
+    epsilon = 3e-3
+    sample = normalized_noise_with_third_derivatives(points, config, seed=72)
+    finite = np.stack(
+        [
+            (
+                normalized_noise_with_hessian(
+                    points + np.eye(3)[axis] * epsilon, config, seed=72
+                ).hessians
+                - normalized_noise_with_hessian(
+                    points - np.eye(3)[axis] * epsilon, config, seed=72
+                ).hessians
+            )
+            / (2.0 * epsilon)
+            for axis in range(3)
+        ],
+        axis=-1,
+    )
+    assert np.linalg.norm(sample.third_derivatives - finite) < 0.06 * np.linalg.norm(
+        sample.third_derivatives
+    )
+
+    raw = fbm_with_third_derivatives(
+        points,
+        seed=72,
+        octaves=3,
+        base_frequency=config.base_frequency,
+        lacunarity=config.lacunarity,
+        persistence=config.persistence,
+    )
+    amplitude_bound = sum(
+        abs(config.persistence) ** octave for octave in range(config.octaves)
+    )
+    np.testing.assert_allclose(
+        sample.third_derivatives,
+        raw.third_derivatives / (2.0 * amplitude_bound),
+    )
+
+    field = NoiseField(config, 72)
+    np.testing.assert_array_equal(
+        field.sample(points), normalized_noise(points, config, seed=72)
+    )
+    np.testing.assert_array_equal(
+        field.sample_with_gradient(points).gradients,
+        normalized_noise_with_gradient(points, config, seed=72).gradients,
+    )
+    np.testing.assert_array_equal(
+        field.sample_with_hessian(points).hessians,
+        normalized_noise_with_hessian(points, config, seed=72).hessians,
+    )

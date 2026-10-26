@@ -4,7 +4,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from src.worldgen.field.differential import VectorSample
+from src.worldgen.field.differential import VectorHessianSample, VectorSample
 from src.worldgen.field.voronoi import VoronoiField3D
 from src.worldgen.geometry.rotation import (
     rotational_velocity,
@@ -73,6 +73,12 @@ class RegionRotationField:
         owners = self.partition.sample(query_points).owner_seed_id
         return self.sample_regions_with_jacobian(query_points, owners)
 
+    def sample_with_hessian(self, positions: np.ndarray) -> VectorHessianSample:
+        """Sample ownership-selected velocities and their piecewise Hessians."""
+        points = np.asarray(positions, dtype=np.float64)
+        owners = self.partition.sample(points).owner_seed_id
+        return self.sample_regions_with_hessian(points, owners)
+
     def sample_regions_with_jacobian(
         self, positions: np.ndarray, region_ids: np.ndarray
     ) -> VectorSample:
@@ -83,3 +89,11 @@ class RegionRotationField:
         values = np.cross(omegas, points)
         jacobians = rotational_velocity_jacobian(omegas)
         return VectorSample(values, jacobians)
+
+    def sample_regions_with_hessian(
+        self, positions: np.ndarray, region_ids: np.ndarray
+    ) -> VectorHessianSample:
+        """Evaluate explicit region velocities; Euler rotation is affine."""
+        sample = self.sample_regions_with_jacobian(positions, region_ids)
+        hessians = np.zeros((len(sample.values), 3, 3, 3), dtype=np.float64)
+        return VectorHessianSample(sample.values, sample.jacobians, hessians)

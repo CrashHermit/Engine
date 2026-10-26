@@ -9,9 +9,11 @@ from src.worldgen.field.region_influence import (
 )
 from src.worldgen.field.region_overlap import RegionOverlapField
 from src.worldgen.field.voronoi import VoronoiField3D
-from src.worldgen.geology.crust_field import CrustField
-from src.worldgen.geology.crust_influence import (
+from src.worldgen.field.motion import RegionRotationField
+from src.worldgen.geology.crust import CrustField
+from src.worldgen.geology.material import (
     CrustInfluenceField,
+    ContinentalWeightField,
     MaterialBlendConfig,
     continental_response_weight,
 )
@@ -20,7 +22,7 @@ from src.worldgen.geology.subduction_preference import (
     SubductionPreferenceField,
     overriding_weights,
 )
-from src.worldgen.geology.tectonic_context import TectonicContextField
+from src.worldgen.geology.interaction import TectonicContextField
 
 
 def _motion_sample(region_pairs, *, convergence, divergence, influence):
@@ -50,14 +52,12 @@ def _context(directed):
     polarity = PolarityConfig(preference_scale=0.4, seeded_bias=0.15)
     pair_signs = np.array([[0.0, 1.0], [-1.0, 0.0]])
     context = TectonicContextField(
-        material.sample,
-        preference.sample,
+        ContinentalWeightField(material),
+        preference,
         pair_signs,
         directed=directed,
         blend=blend,
         polarity=polarity,
-        sample_material_gradient=material.sample_with_gradient,
-        sample_preference_jacobian=preference.sample_with_jacobian,
     )
     return context, material, preference, regions, blend, polarity
 
@@ -144,10 +144,7 @@ def test_junction_context_reuses_full_query_preference_for_sparse_pairs():
     overlap = RegionOverlapField(regions)
     angular_velocity = np.array([[0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]])
     motion_field = BoundaryMotionField(
-        BoundaryVectorField(
-            overlap,
-            lambda points, region_ids: np.cross(angular_velocity[region_ids], points),
-        )
+        BoundaryVectorField(overlap, RegionRotationField(partition, angular_velocity))
     )
     positions = np.array([[0.0, 0.0, 0.0]])
     motion = motion_field.sample(positions)
@@ -158,7 +155,7 @@ def test_junction_context_reuses_full_query_preference_for_sparse_pairs():
 
     pair_signs = np.array([[0.0, 1.0, 1.0], [-1.0, 0.0, 1.0], [-1.0, -1.0, 0.0]])
     context = TectonicContextField(
-        material.sample, preference.sample, pair_signs, directed=True
+        ContinentalWeightField(material), preference, pair_signs, directed=True
     )
     sampled = context.sample_pairs(positions, motion)
     material_sample = material.sample_from_regions(regional)
@@ -222,3 +219,53 @@ def test_context_material_and_polarity_gradients_match_finite_differences():
         np.testing.assert_allclose(
             getattr(analytic, gradient_name), numerical, rtol=2e-5, atol=2e-7
         )
+
+
+def test_context_hessians_reuse_overrides_and_zero_undirected_polarity():
+    seeds = np.array([[-1.0, 0.0, 0.0], [1.0, 0.0, 0.0]])
+    regions = RegionInfluenceField(VoronoiField3D(seeds), RegionInfluenceConfig(0.5))
+    crust = CrustField(regions.partition, np.array([False, True]))
+    material = CrustInfluenceField(crust, regions)
+    preference = SubductionPreferenceField(crust, regions)
+    motion_field = BoundaryMotionField(
+        BoundaryVectorField(
+            RegionOverlapField(regions),
+            RegionRotationField(regions.partition, np.array([[0, 0, 1], [0, 1, 0]])),
+        )
+    )
+    positions = np.array([[-0.02, 0.03, 0.02]])
+    motion = motion_field.sample_with_hessian(positions)
+    directed, *_ = _context(True)
+    directed = replace(directed, polarity=PolarityConfig(preference_scale=2.0))
+    aggregate = material.sample(positions)
+    weight = ContinentalWeightField(material).sample_with_hessian(positions)
+    vectors = preference.sample_with_hessian(positions)
+    ordinary = directed.sample_pairs_with_hessian(positions, motion)
+    assert np.any(np.abs(ordinary.continental_blend.hessians) > 0.0)
+    assert np.any(np.abs(ordinary.b_overrides_weight.hessians) > 0.0)
+    supplied = directed.sample_pairs_with_hessian(
+        positions,
+        motion,
+        material_sample=aggregate,
+        material_gradient=weight.gradients,
+        material_hessian=weight.hessians,
+        preference_vectors=vectors.values,
+        preference_jacobian=vectors.jacobians,
+        preference_hessian=vectors.hessians,
+    )
+    for name in ordinary.__dataclass_fields__:
+        left, right = getattr(ordinary, name), getattr(supplied, name)
+        np.testing.assert_array_equal(left.values, right.values)
+        np.testing.assert_array_equal(left.gradients, right.gradients)
+        np.testing.assert_array_equal(left.hessians, right.hessians)
+
+    undirected, *_ = _context(False)
+    undirected_result = undirected.sample_pairs_with_hessian(positions, motion)
+    np.testing.assert_array_equal(
+        undirected_result.b_overrides_weight.gradients,
+        np.zeros((len(motion.query_indices), 3)),
+    )
+    np.testing.assert_array_equal(
+        undirected_result.b_overrides_weight.hessians,
+        np.zeros((len(motion.query_indices), 3, 3)),
+    )

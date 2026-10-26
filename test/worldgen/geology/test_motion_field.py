@@ -7,7 +7,7 @@ from src.worldgen.field.regions import build_warped_voronoi_field
 from src.worldgen.field.voronoi import VoronoiField3D
 from src.worldgen.field.warp import ShearWarpConfig
 from src.worldgen.geometry.icosphere import generate_icosphere
-from src.worldgen.geology.motion import (
+from src.worldgen.geology.plates import (
     PlateMotionConfig,
     build_plate_motion_field,
     generate_plate_motion,

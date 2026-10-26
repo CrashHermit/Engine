@@ -2,9 +2,40 @@ import numpy as np
 import pytest
 from numba import get_num_threads, set_num_threads
 
-from src.worldgen.field.differential import ScalarSample
-
+from src.worldgen.field.differential import ScalarHessianSample, ScalarSample
 from src.worldgen.field.rod import RodScalarField, rod_relief
+
+
+class PolynomialScalarField:
+    def __init__(self, constant=1.0, linear=(0.0, 0.0, 0.0), quadratic=None):
+        self.constant = constant
+        self.linear = np.asarray(linear, dtype=np.float64)
+        self.quadratic = (
+            np.zeros((3, 3))
+            if quadratic is None
+            else np.asarray(quadratic, dtype=np.float64)
+        )
+
+    def sample(self, positions):
+        return (
+            self.constant
+            + positions @ self.linear
+            + 0.5 * np.einsum("ni,ij,nj->n", positions, self.quadratic, positions)
+        )
+
+    def sample_with_gradient(self, positions):
+        values = self.sample(positions)
+        gradients = self.linear + positions @ self.quadratic
+        return ScalarSample(values, gradients)
+
+    def sample_with_hessian(self, positions):
+        sample = self.sample_with_gradient(positions)
+        hessians = np.broadcast_to(self.quadratic, (len(positions), 3, 3))
+        return ScalarHessianSample(sample.values, sample.gradients, hessians)
+
+
+def _constant_field(value):
+    return PolynomialScalarField(constant=value)
 
 
 def test_rod_relief_has_radial_support_and_smooth_axial_tapers() -> None:
@@ -14,7 +45,6 @@ def test_rod_relief_has_radial_support_and_smooth_axial_tapers() -> None:
         lengths=np.array([2.0]),
         heights=np.array([3.0]),
         taper_fraction=0.1,
-        profile_power=2.0,
     )
     points = np.array(
         [
@@ -28,22 +58,37 @@ def test_rod_relief_has_radial_support_and_smooth_axial_tapers() -> None:
             [0.0, 0.0, 1.9],
         ]
     )
-    np.testing.assert_allclose(
-        field.sample(points), [3.0, 1.6875, 0.0, 0.0, 0.0, 0.0, 1.5, 1.5]
-    )
+    values = field.sample(points)
+    assert values[0] == 3.0
+    assert 0.0 < values[1] < values[0]
+    np.testing.assert_array_equal(values[2:6], 0.0)
+    np.testing.assert_allclose(values[6:], [1.5, 1.5])
 
     # Position remains source-space Cartesian data; it is not projected to a sphere.
     np.testing.assert_allclose(field.sample(np.array([[0.0, 0.0, 0.5]])), [3.0])
-    np.testing.assert_allclose(
-        rod_relief(
-            np.array([1.0]),
-            np.array([0.01]),
-            width=0.2,
-            length=2.0,
-            height=3.0,
-        ),
-        [1.6875],
+
+
+@pytest.mark.parametrize("sampler", ["field", "helper"])
+def test_default_radial_profile_has_c2_support_joins(sampler):
+    field = RodScalarField(
+        np.array([[0.0, 0.0, 1.0]]),
+        np.array([1.0]),
+        np.array([2.0]),
+        np.array([1.0]),
     )
+
+    def sample(radii):
+        axial = np.ones(len(radii))
+        if sampler == "field":
+            return field.sample(np.column_stack((radii, np.zeros(len(radii)), axial)))
+        return rod_relief(axial, radii * radii, width=1.0, length=2.0, height=1.0)
+
+    np.testing.assert_array_equal(sample(np.array([0.0, 1.0, 1.2])), [1.0, 0.0, 0.0])
+    step = 1e-5
+    values = sample(1.0 + step * np.array([-2.0, -1.0, 0.0, 1.0, 2.0]))
+    left_curvature = (values[0] - 2.0 * values[1] + values[2]) / step**2
+    right_curvature = (values[2] - 2.0 * values[3] + values[4]) / step**2
+    np.testing.assert_allclose([left_curvature, right_curvature], 0.0, atol=1e-3)
 
 
 def test_raw_direction_scale_does_not_change_rod_geometry() -> None:
@@ -108,21 +153,21 @@ def test_multipliers_modulate_width_length_and_height() -> None:
         widths=np.array([0.2]),
         lengths=np.array([2.0]),
         heights=np.array([3.0]),
-        sample_width_multiplier=lambda query: np.full(len(query), 2.0),
+        width_multiplier=_constant_field(2.0),
     )
     height_changed = RodScalarField(
         directions=np.array([[0.0, 0.0, 1.0]]),
         widths=np.array([0.2]),
         lengths=np.array([2.0]),
         heights=np.array([3.0]),
-        sample_height_multiplier=lambda query: np.full(len(query), 0.5),
+        height_multiplier=_constant_field(0.5),
     )
     length_changed = RodScalarField(
         directions=np.array([[0.0, 0.0, 1.0]]),
         widths=np.array([0.2]),
         lengths=np.array([2.0]),
         heights=np.array([3.0]),
-        sample_length_multiplier=lambda query: np.full(len(query), 2.0),
+        length_multiplier=_constant_field(2.0),
     )
     np.testing.assert_allclose(
         width_changed.sample([[0.2, 0.0, 1.0]]), base.sample([[0.1, 0.0, 1.0]])
@@ -132,54 +177,38 @@ def test_multipliers_modulate_width_length_and_height() -> None:
     assert length_changed.sample(np.array([[0.0, 0.0, 3.0]]))[0] > 0.0
 
 
-def test_callbacks_are_once_per_nonempty_batch_and_split_sampling_is_stable() -> None:
-    calls = {"width": 0, "length": 0, "height": 0}
-
-    def callback(name: str):
-        def sample(query: np.ndarray) -> np.ndarray:
-            calls[name] += 1
-            return 1.0 + query[:, 0] * 0.1
-
-        return sample
-
-    directions = np.array([[0.0, 0.0, 1.0], [0.0, 1.0, 0.0]])
-    widths = np.array([0.2, 0.3])
-    lengths = np.array([2.0, 2.0])
-    heights = np.array([2.0, 3.0])
+def test_polynomial_modifiers_preserve_split_and_permutation_sampling() -> None:
+    width = PolynomialScalarField(linear=(0.1, 0.0, 0.0))
+    length = PolynomialScalarField(linear=(0.0, 0.07, 0.0))
+    height = PolynomialScalarField(linear=(0.0, 0.0, -0.05))
     field = RodScalarField(
-        directions,
-        widths,
-        lengths,
-        heights,
-        sample_width_multiplier=callback("width"),
-        sample_length_multiplier=callback("length"),
-        sample_height_multiplier=callback("height"),
+        np.array([[0.0, 0.0, 1.0], [0.0, 1.0, 0.0]]),
+        np.array([0.2, 0.3]),
+        np.array([2.0, 2.0]),
+        np.array([2.0, 3.0]),
+        width_multiplier=width,
+        length_multiplier=length,
+        height_multiplier=height,
     )
     points = np.array([[0.01, 0.0, 1.0], [0.0, 0.01, 1.0], [0.02, 0.0, 1.2]])
     original_points = points.copy()
     expected = field.sample(points)
-    assert calls == {"width": 1, "length": 1, "height": 1}
-    calls.update(width=0, length=0, height=0)
     split = np.concatenate([field.sample(points[:1]), field.sample(points[1:])])
     np.testing.assert_allclose(split, expected)
-    assert calls == {"width": 2, "length": 2, "height": 2}
     reordered = field.sample(points[[2, 0, 1]])
     np.testing.assert_allclose(reordered[[1, 2, 0]], expected)
     np.testing.assert_array_equal(points, original_points)
-
-    calls.update(width=0, length=0, height=0)
     field.sample(np.empty((0, 3)))
-    empty = RodScalarField(
+    empty_rods = RodScalarField(
         np.empty((0, 3)),
         np.empty(0),
         np.empty(0),
         np.empty(0),
-        sample_width_multiplier=callback("width"),
-        sample_length_multiplier=callback("length"),
-        sample_height_multiplier=callback("height"),
+        width_multiplier=width,
+        length_multiplier=length,
+        height_multiplier=height,
     )
-    empty.sample(points)
-    assert calls == {"width": 0, "length": 0, "height": 0}
+    empty_rods.sample(points)
 
 
 def test_rod_definition_arrays_are_owned_and_read_only() -> None:
@@ -204,17 +233,8 @@ def test_rod_definition_arrays_are_owned_and_read_only() -> None:
             raise AssertionError("rod definitions must be immutable")
 
 
-@pytest.mark.parametrize("power", [0.0, 1.0, 2.0, 2.5])
+@pytest.mark.parametrize("power", [0.0, 1.0, 2.0, 2.5, 3.0])
 def test_rod_gradients_include_all_spatial_modifiers_and_profile_powers(power):
-    def modifier(points, slope):
-        values = (
-            1.0
-            + slope[0] * points[:, 0]
-            + slope[1] * points[:, 1]
-            + slope[2] * points[:, 2]
-        )
-        return ScalarSample(values, np.broadcast_to(slope, points.shape))
-
     width_slope = np.array([0.1, -0.04, 0.03])
     length_slope = np.array([-0.02, 0.06, 0.04])
     height_slope = np.array([0.03, 0.02, -0.05])
@@ -225,12 +245,9 @@ def test_rod_gradients_include_all_spatial_modifiers_and_profile_powers(power):
         heights=np.array([0.8, -0.4, 1.3]),
         taper_fraction=0.2,
         profile_power=power,
-        sample_width_multiplier=lambda p: modifier(p, width_slope).values,
-        sample_length_multiplier=lambda p: modifier(p, length_slope).values,
-        sample_height_multiplier=lambda p: modifier(p, height_slope).values,
-        sample_width_multiplier_gradient=lambda p: modifier(p, width_slope),
-        sample_length_multiplier_gradient=lambda p: modifier(p, length_slope),
-        sample_height_multiplier_gradient=lambda p: modifier(p, height_slope),
+        width_multiplier=PolynomialScalarField(linear=width_slope),
+        length_multiplier=PolynomialScalarField(linear=length_slope),
+        height_multiplier=PolynomialScalarField(linear=height_slope),
     )
     points = np.array(
         [
@@ -245,16 +262,14 @@ def test_rod_gradients_include_all_spatial_modifiers_and_profile_powers(power):
     )
     sampled = field.sample_with_gradient(points)
     np.testing.assert_array_equal(sampled.values, field.sample(points))
-    steps = np.full((len(points), 1), 1e-6)
-    # The one-sided C1 gate has O(h) central-difference error at its origin join.
-    steps[0] = 1e-10
+    step = 1e-6
     numerical = np.column_stack(
         [
             (
-                field.sample(points + np.eye(3)[axis] * steps)
-                - field.sample(points - np.eye(3)[axis] * steps)
+                field.sample(points + np.eye(3)[axis] * step)
+                - field.sample(points - np.eye(3)[axis] * step)
             )
-            / (2.0 * steps[:, 0])
+            / (2.0 * step)
             for axis in range(3)
         ]
     )

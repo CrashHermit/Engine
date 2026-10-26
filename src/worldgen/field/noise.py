@@ -8,6 +8,7 @@ import numpy as np
 from src.worldgen.field.differential import (
     ScalarHessianSample,
     ScalarSample,
+    ScalarThirdDerivativeSample,
     VectorSample,
 )
 
@@ -18,6 +19,23 @@ class NoiseConfig:
     base_frequency: float = 0.3
     lacunarity: float = 3.0
     persistence: float = 0.5
+
+
+@dataclass(frozen=True, slots=True)
+class NoiseField:
+    """A normalized noise field with a bound configuration and seed."""
+
+    config: NoiseConfig
+    seed: int
+
+    def sample(self, positions: np.ndarray) -> np.ndarray:
+        return normalized_noise(positions, self.config, seed=self.seed)
+
+    def sample_with_gradient(self, positions: np.ndarray) -> ScalarSample:
+        return normalized_noise_with_gradient(positions, self.config, seed=self.seed)
+
+    def sample_with_hessian(self, positions: np.ndarray) -> ScalarHessianSample:
+        return normalized_noise_with_hessian(positions, self.config, seed=self.seed)
 
 
 def fbm(
@@ -132,6 +150,75 @@ def fbm_with_hessian(
     return ScalarHessianSample(values, gradients, hessians)
 
 
+def fbm_with_third_derivatives(
+    positions: np.ndarray,
+    *,
+    seed: int,
+    octaves: int,
+    base_frequency: float,
+    lacunarity: float,
+    persistence: float,
+) -> ScalarThirdDerivativeSample:
+    """Sample fBm and analytic Cartesian derivatives through order three."""
+    from pyfastnoiselite.pyfastnoiselite import FastNoiseLite, FractalType, NoiseType
+
+    seed32 = (int(seed) + 2**31) % 2**32 - 2**31
+    noise = FastNoiseLite(seed=seed32)
+    noise.noise_type = NoiseType.NoiseType_OpenSimplex2S
+    noise.fractal_type = FractalType.FractalType_None
+    noise.frequency = 1.0
+    values = np.zeros(len(positions), dtype=np.float64)
+    gradients = np.zeros((len(positions), 3), dtype=np.float64)
+    hessians = np.zeros((len(positions), 3, 3), dtype=np.float64)
+    third_derivatives = np.zeros((len(positions), 3, 3, 3), dtype=np.float64)
+    amplitude = 1.0
+    frequency = base_frequency
+    for octave in range(octaves):
+        shift = octave * 1123.456
+        coords = np.asarray(
+            (positions * frequency + shift).T, dtype=np.float32, order="C"
+        )
+        (
+            octave_values,
+            octave_gradients,
+            octave_hessians,
+            octave_third_derivatives,
+        ) = noise.gen_open_simplex2s_with_third_derivatives_from_coords(coords)
+        values += amplitude * octave_values.astype(np.float64)
+        gradients += amplitude * frequency * octave_gradients.astype(np.float64)
+        hessians += amplitude * frequency**2 * octave_hessians.astype(np.float64)
+        third_derivatives += (
+            amplitude * frequency**3 * octave_third_derivatives.astype(np.float64)
+        )
+        amplitude *= persistence
+        frequency *= lacunarity
+    return ScalarThirdDerivativeSample(values, gradients, hessians, third_derivatives)
+
+
+def normalized_noise_with_third_derivatives(
+    positions: np.ndarray, config: NoiseConfig, *, seed: int
+) -> ScalarThirdDerivativeSample:
+    """Return normalized noise with analytic XYZ derivatives through order three."""
+    sample = fbm_with_third_derivatives(
+        positions,
+        seed=seed,
+        octaves=config.octaves,
+        base_frequency=config.base_frequency,
+        lacunarity=config.lacunarity,
+        persistence=config.persistence,
+    )
+    amplitude_bound = sum(
+        abs(config.persistence) ** octave for octave in range(config.octaves)
+    )
+    derivative_denominator = 2.0 * amplitude_bound
+    return ScalarThirdDerivativeSample(
+        0.5 + sample.values / derivative_denominator,
+        sample.gradients / derivative_denominator,
+        sample.hessians / derivative_denominator,
+        sample.third_derivatives / derivative_denominator,
+    )
+
+
 def normalized_noise_with_hessian(
     positions: np.ndarray, config: NoiseConfig, *, seed: int
 ) -> ScalarHessianSample:
@@ -147,14 +234,11 @@ def normalized_noise_with_hessian(
     amplitude_bound = sum(
         abs(config.persistence) ** octave for octave in range(config.octaves)
     )
-    unclipped = 0.5 + sample.values / (2.0 * amplitude_bound)
-    values = np.clip(unclipped, 0.0, 1.0)
-    gradients = sample.gradients / (2.0 * amplitude_bound)
-    hessians = sample.hessians / (2.0 * amplitude_bound)
-    clipped = (unclipped <= 0.0) | (unclipped >= 1.0)
-    gradients[clipped] = 0.0
-    hessians[clipped] = 0.0
-    return ScalarHessianSample(values, gradients, hessians)
+    return ScalarHessianSample(
+        0.5 + sample.values / (2.0 * amplitude_bound),
+        sample.gradients / (2.0 * amplitude_bound),
+        sample.hessians / (2.0 * amplitude_bound),
+    )
 
 
 def normalized_noise_with_gradient(
@@ -172,11 +256,30 @@ def normalized_noise_with_gradient(
     amplitude_bound = sum(
         abs(config.persistence) ** octave for octave in range(config.octaves)
     )
-    unclipped = 0.5 + sample.values / (2.0 * amplitude_bound)
-    values = np.clip(unclipped, 0.0, 1.0)
-    gradients = sample.gradients / (2.0 * amplitude_bound)
-    gradients[(unclipped <= 0.0) | (unclipped >= 1.0)] = 0.0
-    return ScalarSample(values, gradients)
+    return ScalarSample(
+        0.5 + sample.values / (2.0 * amplitude_bound),
+        sample.gradients / (2.0 * amplitude_bound),
+    )
+
+
+def normalized_noise(
+    positions: np.ndarray, config: NoiseConfig, *, seed: int
+) -> np.ndarray:
+    """Map the fixed octave-amplitude range to [0, 1], independent of samples."""
+    values = fbm(
+        positions,
+        seed=seed,
+        octaves=config.octaves,
+        base_frequency=config.base_frequency,
+        lacunarity=config.lacunarity,
+        persistence=config.persistence,
+    )
+    amplitude_bound = sum(
+        abs(config.persistence) ** octave for octave in range(config.octaves)
+    )
+    values = 0.5 + values / (2.0 * amplitude_bound)
+    values.setflags(write=False)
+    return values
 
 
 def sample_vector_noise_with_jacobian(
@@ -223,26 +326,6 @@ def noise_multiplier_with_hessian(
         strength * sample.gradients,
         strength * sample.hessians,
     )
-
-
-def normalized_noise(
-    positions: np.ndarray, config: NoiseConfig, *, seed: int
-) -> np.ndarray:
-    """Map the fixed octave-amplitude range to [0, 1], independent of samples."""
-    values = fbm(
-        positions,
-        seed=seed,
-        octaves=config.octaves,
-        base_frequency=config.base_frequency,
-        lacunarity=config.lacunarity,
-        persistence=config.persistence,
-    )
-    amplitude_bound = sum(
-        abs(config.persistence) ** octave for octave in range(config.octaves)
-    )
-    values = np.clip(0.5 + values / (2.0 * amplitude_bound), 0.0, 1.0)
-    values.setflags(write=False)
-    return values
 
 
 def sample_vector_noise(

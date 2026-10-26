@@ -1,50 +1,15 @@
-"""Continuous geological values and per-query interaction metadata."""
+"""Named numerical outputs of the continuous geology domain."""
 
 from dataclasses import dataclass
 
 import numpy as np
 
-from src.worldgen.field.boundary_motion import (
-    BoundaryMotionGradientSample,
-    BoundaryMotionSample,
-)
-from src.worldgen.geology.tectonic_context import (
-    TectonicContextGradientSample,
-    TectonicContextSample,
-)
+from src.worldgen.field.differential import ScalarHessianSample, ScalarSample
 
 
 @dataclass(frozen=True, slots=True)
-class SourceReliefInputs:
-    """Dense material weights and sparse, source-parameterized response inputs."""
-
-    continental_weight: np.ndarray
-    query_indices: np.ndarray
-    context: TectonicContextSample
-
-    def __post_init__(self) -> None:
-        self.continental_weight.setflags(write=False)
-        self.query_indices.setflags(write=False)
-
-
-@dataclass(frozen=True, slots=True)
-class SourceReliefGradientInputs:
-    """Response inputs with gradients relative to source XYZ coordinates."""
-
-    continental_weight: np.ndarray
-    continental_weight_gradients: np.ndarray
-    query_indices: np.ndarray
-    context: TectonicContextGradientSample
-
-    def __post_init__(self) -> None:
-        self.continental_weight.setflags(write=False)
-        self.continental_weight_gradients.setflags(write=False)
-        self.query_indices.setflags(write=False)
-
-
-@dataclass(frozen=True, slots=True)
-class GeologyResult:
-    """Dense discrete ownership and continuous geology channels."""
+class GeologySample:
+    """Discrete ownership and independently useful continuous geological values."""
 
     plate_ids: np.ndarray
     crust_region_ids: np.ndarray
@@ -56,38 +21,120 @@ class GeologyResult:
     convergence: np.ndarray
     divergence: np.ndarray
     shear: np.ndarray
-
-
-@dataclass(frozen=True, slots=True)
-class GeologySample:
-    """Dense geology plus sparse pair data for same-query relief responses."""
-
-    result: GeologyResult
-    motion: BoundaryMotionSample
-    context: TectonicContextSample
-
-    def to_relief_inputs(self) -> SourceReliefInputs:
-        """Project shared arrays without copying or reinterpreting geology."""
-        return SourceReliefInputs(
-            self.result.continental_weight, self.motion.query_indices, self.context
-        )
-
-
-@dataclass(frozen=True, slots=True)
-class GeologyGradientSample:
-    sample: GeologySample
-    motion: BoundaryMotionGradientSample
-    context: TectonicContextGradientSample
-    continental_weight_gradients: np.ndarray
+    coastal_elevation: np.ndarray
+    volcanic_strength: np.ndarray
+    volcanic_relief: np.ndarray
+    convergent_relief: np.ndarray
+    divergent_relief: np.ndarray
+    transform_relief: np.ndarray
+    shear_relief: np.ndarray
+    tectonic_relief: np.ndarray
+    impact_relief: np.ndarray
+    terrain_variation: np.ndarray
+    elevation: np.ndarray
 
     def __post_init__(self) -> None:
-        self.continental_weight_gradients.setflags(write=False)
+        for name in self.__dataclass_fields__:
+            getattr(self, name).setflags(write=False)
 
-    def to_relief_inputs(self) -> SourceReliefGradientInputs:
-        """Project shared source-coordinate values and gradients without copies."""
-        return SourceReliefGradientInputs(
-            self.sample.result.continental_weight,
-            self.continental_weight_gradients,
-            self.sample.motion.query_indices,
-            self.context,
-        )
+
+@dataclass(frozen=True, slots=True)
+class GeologyBoundaryVectorSample:
+    """Labeled world-oriented pair vectors with source-space support and distance."""
+
+    query_indices: np.ndarray
+    region_pairs: np.ndarray
+    influence: np.ndarray
+    source_plane_distance: np.ndarray
+    normals: np.ndarray
+    vectors: np.ndarray
+
+
+@dataclass(frozen=True, slots=True)
+class SourceReliefSample:
+    """Coastal and tectonic source-space contributions for internal composition."""
+
+    coastal_elevation: np.ndarray
+    convergent_relief: np.ndarray
+    divergent_relief: np.ndarray
+    transform_relief: np.ndarray
+    shear_relief: np.ndarray
+    tectonic_relief: np.ndarray
+    total: np.ndarray
+
+
+@dataclass(frozen=True, slots=True)
+class SourceReliefGradientSample:
+    """Source contributions and their Cartesian gradients."""
+
+    coastal_elevation: ScalarSample
+    convergent_relief: ScalarSample
+    divergent_relief: ScalarSample
+    transform_relief: ScalarSample
+    shear_relief: ScalarSample
+    tectonic_relief: ScalarSample
+    total: ScalarSample
+
+
+@dataclass(frozen=True, slots=True)
+class SourceReliefHessianSample:
+    """Source contributions through Cartesian Hessian order."""
+
+    coastal_elevation: ScalarHessianSample
+    convergent_relief: ScalarHessianSample
+    divergent_relief: ScalarHessianSample
+    transform_relief: ScalarHessianSample
+    shear_relief: ScalarHessianSample
+    tectonic_relief: ScalarHessianSample
+    total: ScalarHessianSample
+
+
+@dataclass(frozen=True, slots=True)
+class ElevationResult:
+    """Explicit world-space contribution query; not a second world artifact."""
+
+    coastal_elevation: np.ndarray
+    volcanic_strength: np.ndarray
+    volcanic_relief: np.ndarray
+    convergent_relief: np.ndarray
+    divergent_relief: np.ndarray
+    transform_relief: np.ndarray
+    shear_relief: np.ndarray
+    tectonic_relief: np.ndarray
+    impact_relief: np.ndarray
+    terrain_variation: np.ndarray
+    elevation: np.ndarray
+
+
+@dataclass(frozen=True, slots=True)
+class ElevationGradientResult:
+    """Named continuous contributions and world-coordinate gradients."""
+
+    coastal_elevation: ScalarSample
+    volcanic_strength: ScalarSample
+    volcanic_relief: ScalarSample
+    convergent_relief: ScalarSample
+    divergent_relief: ScalarSample
+    transform_relief: ScalarSample
+    shear_relief: ScalarSample
+    tectonic_relief: ScalarSample
+    impact_relief: ScalarSample
+    terrain_variation: ScalarSample
+    elevation: ScalarSample
+
+
+@dataclass(frozen=True, slots=True)
+class ElevationHessianResult:
+    """Named continuous contributions through world-coordinate Hessians."""
+
+    coastal_elevation: ScalarHessianSample
+    volcanic_strength: ScalarHessianSample
+    volcanic_relief: ScalarHessianSample
+    convergent_relief: ScalarHessianSample
+    divergent_relief: ScalarHessianSample
+    transform_relief: ScalarHessianSample
+    shear_relief: ScalarHessianSample
+    tectonic_relief: ScalarHessianSample
+    impact_relief: ScalarHessianSample
+    terrain_variation: ScalarHessianSample
+    elevation: ScalarHessianSample

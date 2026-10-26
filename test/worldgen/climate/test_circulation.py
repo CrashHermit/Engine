@@ -2,31 +2,6 @@ import numpy as np
 
 from src.worldgen.climate.circulation import CirculationConfig
 from src.worldgen.climate.generate import generate_circulation_field
-from src.worldgen.geometry.vector import (
-    regularized_normalize,
-    regularized_normalize_with_jacobian,
-)
-
-
-def test_regularized_vector_normalization_jacobian_is_with_respect_to_input() -> None:
-    vectors = np.array([[0.2, -0.4, 0.7], [0.0, 0.0, 0.0]])
-    smoothing = 0.3
-    values, jacobians = regularized_normalize_with_jacobian(vectors, smoothing)
-    np.testing.assert_allclose(
-        values, regularized_normalize(vectors, smoothing), rtol=1e-15, atol=0.0
-    )
-    step = 1e-6
-    numeric = np.empty_like(jacobians)
-    for component in range(3):
-        offset = np.zeros_like(vectors)
-        offset[:, component] = step
-        numeric[:, :, component] = (
-            regularized_normalize(vectors + offset, smoothing)
-            - regularized_normalize(vectors - offset, smoothing)
-        ) / (2.0 * step)
-    np.testing.assert_allclose(jacobians, numeric, rtol=1e-9, atol=1e-10)
-    assert not values.flags.writeable
-    assert not jacobians.flags.writeable
 
 
 def _latitude_points(degrees: np.ndarray) -> np.ndarray:
@@ -34,8 +9,10 @@ def _latitude_points(degrees: np.ndarray) -> np.ndarray:
     return np.column_stack((np.cos(radians), np.zeros(len(radians)), np.sin(radians)))
 
 
-def test_default_field_has_five_zones_and_immutable_samples() -> None:
-    field = generate_circulation_field(CirculationConfig(), (0.0, 0.0, 1.0))
+def test_latitude_bands_retain_direction_and_scale_speed_with_rotation_radius() -> None:
+    field = generate_circulation_field(
+        CirculationConfig(base_speed_m_s=12.0), (0.0, 0.0, 1.0)
+    )
     latitudes = np.array([-90.0, -75.0, -45.0, 0.0, 45.0, 75.0, 90.0])
 
     sample = field.sample(_latitude_points(latitudes))
@@ -47,12 +24,7 @@ def test_default_field_has_five_zones_and_immutable_samples() -> None:
     np.testing.assert_array_equal(
         np.sign(sample.wind_vectors_m_s[1:-1, 1]), [-1, 1, -1, 1, -1]
     )
-    expected_speed = (
-        10.0
-        * np.cos(np.deg2rad(latitudes))
-        * np.abs(sample.band_strength)
-        / np.sqrt(np.cos(np.deg2rad(latitudes)) ** 2 + 0.05**2)
-    )
+    expected_speed = 12.0 * np.cos(np.deg2rad(latitudes)) * np.abs(sample.band_strength)
     np.testing.assert_allclose(
         np.linalg.norm(sample.wind_vectors_m_s, axis=1), expected_speed, atol=1e-14
     )
@@ -94,14 +66,21 @@ def test_wave_varies_inside_bands_and_continues_outside_unit_sphere() -> None:
 
 
 def test_off_sphere_origin_and_axis_are_regular() -> None:
-    field = generate_circulation_field(CirculationConfig(), (0.0, 0.0, 1.0))
-    points = np.array([[0.0, 0.0, 0.0], [0.0, 0.0, 0.7], [3.0, 0.0, 0.0]])
+    field = generate_circulation_field(
+        CirculationConfig(base_speed_m_s=10.0), (0.0, 0.0, 1.0)
+    )
+    points = np.array(
+        [[0.0, 0.0, 0.0], [0.0, 0.0, 0.7], [3.0, 0.0, 0.0], [6.0, 0.0, 0.0]]
+    )
 
     sample = field.sample(points)
     jacobian_sample = field.wind.sample_with_jacobian(points)
 
     np.testing.assert_array_equal(sample.wind_vectors_m_s[:2], np.zeros((2, 3)))
-    np.testing.assert_array_equal(sample.axial_coordinate, [0.0, 0.7, 0.0])
+    np.testing.assert_array_equal(sample.axial_coordinate, [0.0, 0.7, 0.0, 0.0])
+    np.testing.assert_array_equal(
+        sample.wind_vectors_m_s[2:], [[0.0, -30.0, 0.0], [0.0, -60.0, 0.0]]
+    )
     assert np.isfinite(sample.wind_vectors_m_s).all()
     assert np.isfinite(jacobian_sample.jacobians).all()
 

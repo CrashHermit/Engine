@@ -3,6 +3,7 @@ import numpy as np
 from src.worldgen.field.motion import RegionRotationField, RotationField
 from src.worldgen.field.voronoi import VoronoiField3D
 from src.worldgen.field.warp import ShearWarpConfig, ShearWarpField
+from test.worldgen.field.shear_fixtures import AnalyticShear
 
 
 def test_motion_field_uses_source_owner_at_source_query_position() -> None:
@@ -21,14 +22,9 @@ def test_motion_field_uses_source_owner_at_source_query_position() -> None:
 
 
 def test_outer_warp_changes_ownership_and_motion_at_the_same_source_position() -> None:
-    def translation_shear(
-        plane_positions: np.ndarray, iteration: int, axis: int, frequency: float
-    ):
-        return np.full(len(plane_positions), (0.0, 1.0, 0.25)[axis])
-
     warp = ShearWarpField(
         config=ShearWarpConfig(iterations=1, amplitude=1.0, gain=1.0),
-        shear=translation_shear,
+        shear=AnalyticShear("translation"),
     )
     partition = VoronoiField3D(np.array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]))
     motion = RegionRotationField(
@@ -145,4 +141,7 @@ def test_regional_rotation_jacobians_use_shared_cartesian_derivative():
     )
 
     np.testing.assert_allclose(sample.jacobians, numerical, rtol=1e-9, atol=1e-9)
+    hessian_sample = motion.sample_regions_with_hessian(points, np.array([0, 1]))
+    np.testing.assert_array_equal(hessian_sample.hessians, np.zeros((2, 3, 3, 3)))
+    assert not hessian_sample.hessians.flags.writeable
     assert not sample.jacobians.flags.writeable

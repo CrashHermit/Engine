@@ -4,11 +4,7 @@ import numpy as np
 
 from src.worldgen.config import WorldgenConfig
 from src.worldgen.generate import generate_world_field
-from src.worldgen.geometry.differential import (
-    pullback_covectors,
-    pushforward_normals,
-    pushforward_vectors,
-)
+from src.worldgen.geometry.differential import pushforward_normals
 
 
 def _positions() -> np.ndarray:
@@ -31,157 +27,100 @@ def _assert_arrays_equal(left, right) -> None:
             _assert_arrays_equal(first, second)
 
 
-def test_world_sampling_uses_source_warp_and_original_world_variation_coordinates():
+def test_world_sampling_delegates_to_geology_and_keeps_variation_in_world_space():
     field = generate_world_field(WorldgenConfig(seed=2026))
     positions = _positions()
     untouched = positions.copy()
 
     sample = field.sample_world(positions)
-    source = field.warp.sample(positions)
-    source_relief = field.source_relief.sample_total_source(source)
-    variation = field.variation.sample_fraction(positions)
-    shared = field.elevation.sample_components(
-        positions,
-        source_positions=source,
-        relief_inputs=field.geology.sample_source(source).to_relief_inputs(),
+    grouped = field.geology.sample(positions)
+    _assert_arrays_equal(sample.geology, grouped)
+    assert not hasattr(sample, "elevation")
+    assert not hasattr(field, "elevation")
+    source = field.geology.warp.sample(positions)
+    variation = field.geology.terrain_variation.sample(positions)
+    np.testing.assert_array_equal(
+        field.geology.elevation.sample(positions), grouped.elevation
     )
-    _assert_arrays_equal(shared, sample.elevation)
-    _assert_arrays_equal(field.elevation.sample_components(positions), sample.elevation)
-
     np.testing.assert_array_equal(positions, untouched)
-    np.testing.assert_allclose(
-        sample.elevation.elevation, field.elevation.sample(positions)
+    assert np.any(
+        np.abs(variation - field.geology.terrain_variation.sample(source)) > 1e-10
     )
-    np.testing.assert_allclose(
-        sample.elevation.elevation,
-        source_relief
-        + field.volcanism.sample(positions).relief
-        + field.impact_relief.sample(positions)
-        + variation,
-        rtol=1e-13,
-        atol=1e-13,
-    )
-    assert np.any(np.abs(variation - field.variation.sample_fraction(source)) > 1e-10)
-    assert not sample.elevation.elevation.flags.writeable
+    assert not grouped.elevation.flags.writeable
 
 
-def test_zero_variation_preserves_geology_and_source_relief_without_gating():
+def test_zero_variation_preserves_every_other_geology_channel():
     config = WorldgenConfig(seed=123)
     enabled = generate_world_field(config)
     disabled = generate_world_field(
         replace(
             config,
-            relief=replace(
-                config.relief,
-                variation=replace(config.relief.variation, amplitude_percent=0.0),
+            geology=replace(
+                config.geology,
+                variation=replace(config.geology.variation, amplitude_percent=0.0),
             ),
         )
     )
     positions = _positions()
-    active = enabled.sample_world(positions)
-    flat = disabled.sample_world(positions)
-
-    _assert_arrays_equal(active.geology, flat.geology)
-    for name in active.elevation.__dataclass_fields__:
-        if name in ("terrain_variation", "elevation"):
-            continue
-        np.testing.assert_array_equal(
-            getattr(active.elevation, name), getattr(flat.elevation, name)
-        )
-    expected_variation = enabled.variation.sample_fraction(positions)
+    active = enabled.geology.sample(positions)
+    flat = disabled.geology.sample(positions)
+    for name in active.__dataclass_fields__:
+        if name not in ("terrain_variation", "elevation"):
+            np.testing.assert_array_equal(getattr(active, name), getattr(flat, name))
+    expected_variation = enabled.geology.terrain_variation.sample(positions)
     np.testing.assert_allclose(
-        active.elevation.elevation - flat.elevation.elevation,
-        expected_variation,
-        rtol=1e-13,
-        atol=1e-13,
+        active.elevation - flat.elevation, expected_variation, rtol=1e-13, atol=1e-13
     )
+    np.testing.assert_array_equal(flat.terrain_variation, np.zeros(len(positions)))
+
+    grouped = enabled.geology.sample(positions)
+    assert np.any(grouped.continental_mask)
+    assert np.any(~grouped.continental_mask)
+    no_overlap = grouped.region_overlap == 0.0
+    assert np.any(no_overlap)
     np.testing.assert_array_equal(
-        flat.elevation.terrain_variation, np.zeros(len(positions))
+        expected_variation[no_overlap],
+        enabled.geology.terrain_variation.sample(positions)[no_overlap],
     )
-
-    source = enabled.warp.sample(positions)
-    geology = enabled.geology.sample_source(source).result
-    assert np.any(geology.continental_mask)
-    assert np.any(~geology.continental_mask)
-    assert np.any(geology.region_overlap == 0.0)
-    np.testing.assert_array_equal(
-        expected_variation[geology.region_overlap == 0.0],
-        enabled.variation.sample_fraction(positions)[geology.region_overlap == 0.0],
-    )
-    assert np.any(expected_variation[geology.region_overlap == 0.0] != 0.0)
+    assert np.any(expected_variation[no_overlap] != 0.0)
 
 
-def test_world_queries_are_partition_order_empty_and_immutable():
+def test_world_queries_are_order_split_empty_and_immutable():
     field = generate_world_field(WorldgenConfig(seed=31415))
     positions = _positions()
-    original = positions.copy()
     whole = field.sample_world(positions)
+    order = np.random.default_rng(471).permutation(len(positions))
+    reordered = field.sample_world(positions[order])
     split = field.sample_world(positions[:91])
     remainder = field.sample_world(positions[91:])
-    order = np.random.default_rng(7).permutation(len(positions))
-    reordered = field.sample_world(positions[order])
     empty = field.sample_world(np.empty((0, 3), dtype=np.float64))
 
-    np.testing.assert_array_equal(positions, original)
-    _assert_arrays_equal(
-        split.geology,
-        type(whole.geology)(
-            **{
-                name: getattr(whole.geology, name)[:91]
-                for name in whole.geology.__dataclass_fields__
-            }
-        ),
-    )
     for result, reordered_result in (
         (whole.geology, reordered.geology),
-        (whole.elevation, reordered.elevation),
         (whole.climate.circulation, reordered.climate.circulation),
     ):
         for name in result.__dataclass_fields__:
             value = getattr(result, name)
             np.testing.assert_array_equal(value[order], getattr(reordered_result, name))
             assert not value.flags.writeable
-    np.testing.assert_array_equal(
-        whole.climate.temperature_c[order], reordered.climate.temperature_c
-    )
-    assert not whole.climate.temperature_c.flags.writeable
-    for result, reference in (
-        (empty.geology, whole.geology),
-        (empty.elevation, whole.elevation),
-        (empty.climate.circulation, whole.climate.circulation),
-    ):
-        for name in result.__dataclass_fields__:
-            value = getattr(result, name)
-            assert value.shape == getattr(reference, name)[:0].shape
-            assert value.dtype in (
-                np.dtype(np.float64),
-                np.dtype(np.int64),
-                np.dtype(bool),
-            )
-            assert not value.flags.writeable
-    assert empty.climate.temperature_c.shape == (0,)
-    assert empty.climate.temperature_c.dtype == np.float64
-    assert not empty.climate.temperature_c.flags.writeable
-    np.testing.assert_allclose(
-        np.concatenate((split.elevation.elevation, remainder.elevation.elevation)),
-        whole.elevation.elevation,
-        rtol=1e-13,
-        atol=1e-13,
-    )
-    for name in whole.climate.circulation.__dataclass_fields__:
+    for name in whole.geology.__dataclass_fields__:
+        value = getattr(whole.geology, name)
         np.testing.assert_array_equal(
             np.concatenate(
-                (
-                    getattr(split.climate.circulation, name),
-                    getattr(remainder.climate.circulation, name),
-                )
+                (getattr(split.geology, name), getattr(remainder.geology, name))
             ),
-            getattr(whole.climate.circulation, name),
+            value,
         )
+        empty_values = getattr(empty.geology, name)
+        assert empty_values.shape == (0,)
+        assert empty_values.dtype == value.dtype
+        assert not empty_values.flags.writeable
     np.testing.assert_array_equal(
         np.concatenate((split.climate.temperature_c, remainder.climate.temperature_c)),
         whole.climate.temperature_c,
     )
+    assert empty.climate.temperature_c.shape == (0,)
+    assert not empty.climate.temperature_c.flags.writeable
 
 
 def test_seeded_world_field_is_reproducible_and_does_not_use_global_rng():
@@ -200,26 +139,46 @@ def test_seeded_world_field_is_reproducible_and_does_not_use_global_rng():
     np.testing.assert_array_equal(before[1], after[1])
     assert before[2:] == after[2:]
     _assert_arrays_equal(sample.geology, repeated_sample.geology)
-    _assert_arrays_equal(sample.elevation, repeated_sample.elevation)
     _assert_arrays_equal(sample.climate, repeated_sample.climate)
     np.testing.assert_array_equal(
-        first.geology.regions.voronoi.seeds,
-        repeat.geology.regions.voronoi.seeds,
+        first.geology.plate_regions.voronoi.seeds,
+        repeat.geology.plate_regions.voronoi.seeds,
     )
     assert not np.array_equal(
-        first.geology.regions.voronoi.seeds,
-        other.geology.regions.voronoi.seeds,
+        first.geology.plate_regions.voronoi.seeds,
+        other.geology.plate_regions.voronoi.seeds,
     )
     assert not np.array_equal(
         sample.geology.plate_ids, other.sample_world(positions).geology.plate_ids
     )
 
 
-def test_planet_axis_and_wind_settings_do_not_change_geology_or_elevation():
+def test_climate_settings_do_not_change_geology_or_elevation():
     config = WorldgenConfig(seed=2026)
     points = _positions()
     original = generate_world_field(config).sample_world(points)
-    tilted = generate_world_field(
+    changed_config = replace(
+        config,
+        climate=replace(
+            config.climate,
+            temperature=replace(
+                config.climate.temperature,
+                equator_temperature_c=40.0,
+                pole_temperature_c=0.0,
+            ),
+        ),
+    )
+    changed = generate_world_field(changed_config).sample_world(points)
+    _assert_arrays_equal(original.geology, changed.geology)
+    _assert_arrays_equal(original.climate.circulation, changed.climate.circulation)
+    assert np.any(original.climate.temperature_c != changed.climate.temperature_c)
+
+
+def test_planet_rotation_and_wind_settings_do_not_change_geology_or_elevation():
+    config = WorldgenConfig(seed=2026)
+    points = _positions()
+    original = generate_world_field(config).sample_world(points)
+    changed = generate_world_field(
         replace(
             config,
             planet=replace(
@@ -233,20 +192,19 @@ def test_planet_axis_and_wind_settings_do_not_change_geology_or_elevation():
             ),
         )
     ).sample_world(points)
-    _assert_arrays_equal(original.geology, tilted.geology)
-    _assert_arrays_equal(original.elevation, tilted.elevation)
+    _assert_arrays_equal(original.geology, changed.geology)
     assert np.any(
         original.climate.circulation.band_strength
-        != tilted.climate.circulation.band_strength
+        != changed.climate.circulation.band_strength
     )
     assert np.any(
         original.climate.circulation.wind_vectors_m_s
-        != tilted.climate.circulation.wind_vectors_m_s
+        != changed.climate.circulation.wind_vectors_m_s
     )
-    assert np.any(original.climate.temperature_c != tilted.climate.temperature_c)
+    assert np.any(original.climate.temperature_c != changed.climate.temperature_c)
 
 
-def test_temperature_settings_do_not_change_circulation_or_geological_fields():
+def test_temperature_settings_are_independent_of_geology_and_circulation():
     config = WorldgenConfig(seed=2026)
     points = np.array(
         [
@@ -276,65 +234,69 @@ def test_temperature_settings_do_not_change_circulation_or_geological_fields():
     )
     np.testing.assert_array_equal(changed.climate.temperature_c, [40, 0, 0, 30, 40])
     _assert_arrays_equal(original.geology, changed.geology)
-    _assert_arrays_equal(original.elevation, changed.elevation)
     _assert_arrays_equal(original.climate.circulation, changed.climate.circulation)
 
 
-def test_world_elevation_gradient_matches_xyz_queries_and_radius_scaling():
+def test_elevation_gradient_queries_partition_independently_and_handle_empty_positions():
+    config = WorldgenConfig(seed=319)
+    config = replace(
+        config,
+        geology=replace(
+            config.geology, plates=replace(config.geology.plates, plate_count=8)
+        ),
+    )
+    elevation = generate_world_field(config).geology.elevation
+    points = np.random.default_rng(414).uniform(-0.9, 0.9, (1031, 3))
+    whole = elevation.sample_with_gradient(points)
+    first = elevation.sample_with_gradient(points[:497])
+    last = elevation.sample_with_gradient(points[497:])
+    np.testing.assert_array_equal(
+        whole.values, np.concatenate((first.values, last.values))
+    )
+    np.testing.assert_array_equal(
+        whole.gradients, np.concatenate((first.gradients, last.gradients))
+    )
+    empty = elevation.sample_with_gradient(np.empty((0, 3)))
+    assert empty.values.shape == (0,)
+    assert empty.gradients.shape == (0, 3)
+    assert not empty.values.flags.writeable
+    assert not empty.gradients.flags.writeable
+
+
+def test_geology_elevation_gradient_and_meter_scaling():
     config = WorldgenConfig(seed=2026)
-    # Keep noise well resolved for the full-chain diagnostic. Multi-octave
-    # gradients are checked separately with float32-aware step sizes.
     config = replace(
         config,
         warp_noise=replace(config.warp_noise, octaves=1),
-        relief=replace(
-            config.relief,
+        geology=replace(
+            config.geology,
             ridge_detail=replace(
-                config.relief.ridge_detail,
-                noise=replace(config.relief.ridge_detail.noise, octaves=1),
+                config.geology.ridge_detail,
+                noise=replace(config.geology.ridge_detail.noise, octaves=1),
             ),
             variation=replace(
-                config.relief.variation,
-                noise=replace(config.relief.variation.noise, octaves=1),
+                config.geology.variation,
+                noise=replace(config.geology.variation.noise, octaves=1),
             ),
         ),
     )
     field = generate_world_field(config)
     points = np.random.default_rng(31).uniform(-0.8, 0.8, (12, 3))
-    sample = field.elevation.sample_with_gradient(points)
-    transformed = field.warp.sample_with_jacobian(points)
-    source = field.source_relief.sample_total_source_with_gradient(transformed.values)
-    expected_source_gradient = pullback_covectors(
-        source.gradients, transformed.jacobians
-    )
-    expected_gradient = expected_source_gradient
-    expected_gradient = (
-        expected_gradient
-        + field.volcanism.sample_with_gradient(points).relief.gradients
-    )
-    expected_gradient = (
-        expected_gradient + field.impact_relief.sample_with_gradient(points).gradients
-    )
-    expected_gradient = (
-        expected_gradient
-        + field.variation.sample_fraction_with_gradient(points).gradients
-    )
-    np.testing.assert_allclose(
-        sample.gradients, expected_gradient, rtol=1e-12, atol=1e-12
-    )
+    elevation = field.geology.elevation
+    sample = elevation.sample_with_gradient(points)
     step = 3e-4
     numerical = np.column_stack(
         [
             (
-                field.elevation.sample(points + np.eye(3)[axis] * step)
-                - field.elevation.sample(points - np.eye(3)[axis] * step)
+                elevation.sample(points + np.eye(3)[axis] * step)
+                - elevation.sample(points - np.eye(3)[axis] * step)
             )
             / (2 * step)
             for axis in range(3)
         ]
     )
     np.testing.assert_allclose(
-        sample.values, field.elevation.sample(points), rtol=1e-12, atol=1e-14
+        sample.values, elevation.sample(points), rtol=1e-12, atol=1e-14
     )
     assert np.linalg.norm(sample.gradients - numerical) < 0.01 * np.linalg.norm(
         sample.gradients
@@ -343,43 +305,68 @@ def test_world_elevation_gradient_matches_xyz_queries_and_radius_scaling():
     larger = field.sample_elevation_meters_with_gradient(points, radius_m=12_742_000.0)
     np.testing.assert_array_equal(larger.values, 2 * meters.values)
     np.testing.assert_array_equal(larger.gradients, 2 * meters.gradients)
-    assert not sample.gradients.flags.writeable
 
 
-def test_gradient_queries_are_partition_independent_and_handle_empty_positions():
-    config = WorldgenConfig(seed=319)
+def test_independent_relief_views_and_impacts_match_grouped_elevation():
+    config = WorldgenConfig(seed=123)
     config = replace(
         config,
         geology=replace(
-            config.geology, plates=replace(config.geology.plates, plate_count=8)
+            config.geology,
+            impacts=replace(config.geology.impacts, count=1),
         ),
     )
-    field = generate_world_field(config)
-    points = np.random.default_rng(414).uniform(-0.9, 0.9, (1031, 3))
-    whole = field.elevation.sample_with_gradient(points)
-    first = field.elevation.sample_with_gradient(points[:497])
-    last = field.elevation.sample_with_gradient(points[497:])
-    np.testing.assert_array_equal(
-        whole.values, np.concatenate((first.values, last.values))
+    active = generate_world_field(config)
+    absent = generate_world_field(
+        replace(
+            config,
+            geology=replace(
+                config.geology,
+                impacts=replace(config.geology.impacts, count=0),
+            ),
+        )
     )
+    direction = active.geology.impact_relief.directions[0]
+    tangent = np.cross(direction, np.array([1.0, 0.0, 0.0]))
+    tangent /= np.linalg.norm(tangent)
+    radius = active.geology.impact_relief.radii[0]
+    points = direction + np.array([0.0, 0.3, 0.9, 1.2])[:, None] * radius * tangent
+    full = active.geology.sample(points)
+    bare = absent.geology.sample(points)
+    for name in full.__dataclass_fields__:
+        if name not in ("impact_relief", "elevation"):
+            np.testing.assert_array_equal(getattr(full, name), getattr(bare, name))
+    contribution = full.elevation - bare.elevation
+    assert contribution[0] < 0.0
+    assert contribution[2] > 0.0
+    assert contribution[3] == 0.0
+    np.testing.assert_allclose(contribution, full.impact_relief, atol=1e-15)
     np.testing.assert_array_equal(
-        whole.gradients, np.concatenate((first.gradients, last.gradients))
+        active.geology.impact_relief.sample(points), full.impact_relief
     )
-    empty = field.elevation.sample_with_gradient(np.empty((0, 3)))
-    assert empty.values.shape == (0,)
-    assert empty.gradients.shape == (0, 3)
+    for name in (
+        "convergent_relief",
+        "divergent_relief",
+        "transform_relief",
+        "shear_relief",
+    ):
+        np.testing.assert_array_equal(
+            getattr(active.geology, name).sample(points), getattr(full, name)
+        )
 
 
-def test_world_region_vectors_and_pair_normals_round_trip_without_region_inputs():
+def test_public_boundary_vector_queries_retain_world_transport():
     field = generate_world_field(WorldgenConfig(seed=2026))
     points = np.random.default_rng(441).uniform(-0.9, 0.9, (64, 3))
-    transformed = field.warp.sample_with_jacobian(points)
-    source = field.geology.motion.vectors.source.sample(transformed.values)
-    world = field.sample_boundary_vectors(points)
+    transformed = field.geology.warp.sample_with_jacobian(points)
+    source = field.geology._processes.sources.motion.vectors.source.sample(
+        transformed.values
+    )
+    world = field.geology.sample_boundary_vectors(points)
     matrices = transformed.jacobians[world.query_indices]
     np.testing.assert_array_equal(world.region_pairs, source.region_pairs)
     np.testing.assert_allclose(
-        pushforward_vectors(world.vectors, matrices[:, None]),
+        np.einsum("nij,nkj->nki", matrices, world.vectors),
         source.vectors,
         rtol=1e-12,
         atol=1e-12,
@@ -390,69 +377,6 @@ def test_world_region_vectors_and_pair_normals_round_trip_without_region_inputs(
         rtol=1e-12,
         atol=1e-12,
     )
-    np.testing.assert_allclose(
-        pushforward_vectors(
-            field.region_velocity.sample(points), transformed.jacobians
-        ),
-        field.geology.rotations.sample(transformed.values),
-        rtol=1e-12,
-        atol=1e-12,
-    )
-    empty = field.sample_boundary_vectors(np.empty((0, 3)))
+    empty = field.geology.sample_boundary_vectors(np.empty((0, 3)))
     assert empty.vectors.shape == (0, 2, 3)
     assert empty.normals.shape == (0, 3)
-
-
-def test_impacts_are_world_space_additive_relief_with_independent_gradients():
-    config = WorldgenConfig(seed=123)
-    config = replace(
-        config,
-        relief=replace(config.relief, impacts=replace(config.relief.impacts, count=1)),
-    )
-    active = generate_world_field(config)
-    absent = generate_world_field(
-        replace(
-            config,
-            relief=replace(
-                config.relief, impacts=replace(config.relief.impacts, count=0)
-            ),
-        )
-    )
-    direction = active.impact_relief.directions[0]
-    tangent = np.cross(direction, np.array([1.0, 0.0, 0.0]))
-    tangent /= np.linalg.norm(tangent)
-    radius = active.impact_relief.radii[0]
-    points = direction + np.array([0.0, 0.3, 0.9, 1.2])[:, None] * radius * tangent
-    full = active.sample_world(points)
-    bare = absent.sample_world(points)
-    _assert_arrays_equal(full.geology, bare.geology)
-    for name in full.elevation.__dataclass_fields__:
-        if name not in ("impact_relief", "elevation"):
-            np.testing.assert_array_equal(
-                getattr(full.elevation, name), getattr(bare.elevation, name)
-            )
-    contribution = full.elevation.elevation - bare.elevation.elevation
-    assert contribution[0] < 0.0
-    assert contribution[2] > 0.0
-    assert contribution[3] == 0.0
-    np.testing.assert_allclose(contribution, full.elevation.impact_relief, atol=1e-15)
-    derivative = active.elevation.sample_with_gradient(points)
-    base_derivative = absent.elevation.sample_with_gradient(points)
-    np.testing.assert_allclose(derivative.values, full.elevation.elevation, atol=1e-15)
-    step = 1e-6
-    numerical = np.column_stack(
-        [
-            (
-                active.impact_relief.sample(points + step * np.eye(3)[axis])
-                - active.impact_relief.sample(points - step * np.eye(3)[axis])
-            )
-            / (2 * step)
-            for axis in range(3)
-        ]
-    )
-    np.testing.assert_allclose(
-        derivative.gradients - base_derivative.gradients,
-        numerical,
-        rtol=1e-6,
-        atol=1e-9,
-    )

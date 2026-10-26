@@ -5,12 +5,12 @@ from src.worldgen.field.region_influence import (
     RegionInfluenceField,
 )
 from src.worldgen.field.voronoi import VoronoiField3D
-from src.worldgen.geology.crust_field import (
+from src.worldgen.geology.crust import (
     CrustField,
     CrustPartitionConfig,
     build_crust_field,
 )
-from src.worldgen.geology.crust_influence import CrustInfluenceField
+from src.worldgen.geology.material import CrustInfluenceField
 
 
 def test_categorical_crust_ownership_retains_region_labels():

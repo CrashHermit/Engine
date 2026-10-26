@@ -4,14 +4,13 @@ The world is defined by continuous fields in Cartesian 3D. The globe and hex mes
 
 ## Generation model
 
-`generate_world_field(config)` builds a mesh- and planet-radius-independent `WorldField`. `WorldField.sample_world(points)` accepts arbitrary `N × 3` coordinates and returns a `WorldSample` containing named geology, elevation, and climate results. `generate_world(config)` creates an icosphere, samples those fields at its vertices, and derives surface measurements. Each field query is deterministic, batch-independent, and does not mutate NumPy's global random state.
+`generate_world_field(config)` builds mesh- and planet-radius-independent world fields. `WorldField.sample_world(points)` accepts arbitrary `N × 3` coordinates and returns a `WorldSample` containing flat geology and independent climate results. `generate_world(config)` creates an icosphere and samples geology and climate at its vertices. Geometry measurements such as radial slope and normals are optional analytic operations; no surface result is generated or stored. Each field query is deterministic, batch-independent, and does not mutate NumPy's global random state.
 
 The common coordinate frame is the centered Cartesian cube `[-1, 1]³`. The planet is a sampling surface in that volume. The shared shear warp maps world queries into source coordinates for region ownership, profile distances, and source noise. Before resolving geological interactions, velocities, boundary normals, and polarity-preference vectors are transported into the world frame:
 
 ```text
 source_position = W(world_position)
-world_elevation = (source_relief(source_position) + volcanic_relief(world_position)
-                   + impact_relief(world_position) + terrain_variation(world_position))
+world_elevation = geology.elevation.sample(world_position)
 ```
 
 Terrain variation is intentionally sampled in world coordinates after the geological warp. Geometry is not projected onto the sphere during field construction. `WorldField.sample_elevation_meters(points, radius_m=...)` converts the radius-fraction elevation into meters.
@@ -31,58 +30,32 @@ $$
 
 Both sides' velocities and the ordered pair normal use the same transport. Opening/closing signs are preserved, while normal-motion magnitude and shear can change. These transported velocity fields are no longer rigid rotations in world coordinates; the source Euler model remains unchanged. This is a static procedural input, not movement of the regions.
 
-`GeologyField.sample_source(q)` and `SourceReliefField.sample_source(q)` remain source-parameterized queries, but their geological motion inputs are world-oriented. Their gradients are with respect to `q`; the final world composition pulls them back through `W`. Source plane distances, overlap supports, profile widths, and crust scalar values keep their existing source-coordinate meaning, not exact warped Euclidean distances.
+`GeologyField` is the configured, world-coordinate public collection for the complete geology domain. It exposes independently queryable partitions, categorical crust, structured material, continuous continental weight, density, erodibility, transported region velocity and subduction preference, interaction channels, and named relief contributions. `geology.elevation` is the geology-owned total-height field; `WorldField` composes `geology`, `climate`, and `hydrology`.
 
-Volcanic relief and its configuration live together in `relief/volcanism.py`; the generic rod primitive remains in `field/rod.py`. Geology supplies inputs to relief without importing relief modules. Definitions are ordered so volcanic annotations use ordinary runtime imports, without `TYPE_CHECKING` guards or quoted forward references.
+All public geology field queries take world Cartesian XYZ. The canonical configured `geology.warp` is available for explicit coordinate inspection; source-coordinate process objects and preparation records remain private implementation details. Continuous scalar fields retain analytic gradient/Hessian sampling, while categorical ownership returns IDs and labels without fictitious derivatives. Structured material sampling preserves the material value and derivative contract.
 
-Relief names the shape-producing mechanisms; elevation names the completed height
-output. Configure mechanisms through `WorldgenConfig.relief` (`ReliefConfig`).
-`WorldField.source_relief` exposes the source-space composition, while
-`WorldField.elevation` (`ElevationField`) adds world-space volcanism, impacts, and
-terrain variation. The viewer's `elevation` layer and meter-sampling APIs retain
-their height-oriented names.
+`GeologyField.sample(points)` deliberately evaluates the grouped geology result. Its flat readonly `GeologySample` contains the geological diagnostics and all named elevation channels, including the authoritative `.elevation` array. `WorldSample` contains peer `.geology` and `.climate` records. `GeneratedWorld` stores `.geology`, `.climate`, and the reusable `.field`; it has no parallel elevation or surface result container. Use `world.geology.elevation` for sampled total-height values and `sample_components*()` for named contribution records.
 
-Geology supplies `SourceReliefInputs` and `SourceReliefGradientInputs`: dense
-continental weights, sparse query indices, and interpreted tectonic context.
-`GeologySample.to_relief_inputs()` and its gradient counterpart project existing
-arrays without copying. Source relief and volcanic suitability receive typed
-sampling callbacks rather than complete geology objects. World sampling passes
-the projection from its existing geology query into the elevation composition,
-preserving shared work and the original source-coordinate gradient semantics.
+Each process owns its configuration and numerical laws within `geology/`: crust, material, plates, density, erodibility, subduction preference, interpreted interactions, coast, convergence, divergence, faults, ridge detail, volcanism, impacts and terrain variation. `GeologyConfig` aggregates these settings under the single `WorldgenConfig.geology` branch. Convergence composes collision and subduction settings; divergence owns rift/ridge settings; fault owns transform/shear profiles and motion smoothing. `motion_response_scale` is one shared geology setting.
 
-Each process defines its own configuration beside its implementation. Domain
-`config.py` modules compose those settings into `GeologyConfig`, `ReliefConfig`,
-and `ClimateConfig`; `WorldgenConfig` composes the domains. Shared tectonic
-width/height settings live in `relief/profile_config.py` as `ReliefProfileConfig`,
-and the plate partition/motion composite lives in `geology/plate_config.py`.
-Import leaf settings from their process modules, not the domain aggregators.
+The geology domain shares query preparation, aligned sparse pair context and detail evaluation. Independent interaction/material queries do not evaluate elevation; individual relief views evaluate only their response family. The grouped query shares preparation and preserves pair totals before scatter and the configured elevation accumulation order. Source-space widths, coastal profiles, overlaps and signed pair distances retain their existing parameterization, while motion, normals and preference use the existing world-frame transport. Volcanic rods, impacts and terrain variation remain unwarped world-space contributions.
 
-Tectonic numerical work follows the same ownership pattern for values and
-gradients: `relief/collision.py`, `subduction.py`, `divergence.py`, and
-`fault.py` own their scalar profiles and compiled per-record evaluators.
-These evaluators accept numerical arrays and parameters, without geological
-context or configuration objects. `relief/tectonic_response.py` composes
-their results, blends collision/subduction and rift/ridge by material, and
-applies regional overlap once, including the analytic product-rule terms.
-Field sampling and the final sparse reduction remain outside the profile
-evaluators.
+World orchestration builds one shared geological warp and constructs geology, climate and hydrology independently. `WorldField.sample_elevation_meters()` and its derivative methods are unit-conversion conveniences over `world.geology.elevation`; the viewer's `elevation` layer retains its height-oriented name.
 
-Names distinguish the mathematical roles: `*_profile` functions describe
-normalized shapes, while `*_relief` evaluators scale those shapes into elevation
-contributions. The `*_response_with_gradient` / `*_responses_with_gradient`
-evaluators additionally include motion saturation and procedural detail, but
-not material mixing or overlap weighting. Their returned Cartesian gradients
-differentiate those same responses. `TectonicReliefSample` and
-`TectonicReliefGradientSample` name the composed elevation contributions,
-not the convergence/divergence/shear motion fields.
+Configured field dependencies are passed as coherent provider objects, not
+separate value/derivative callbacks. Vector compositors take `transform` or
+`mapping` and `source` objects; each provider owns its related sampling methods.
+Fields and response providers use explicit `sample(...)` entry points rather
+than `__call__`. Plain numerical equations remain ordinary functions; viewer
+event callbacks are not field interfaces.
 
-### Composition ownership
-
-World orchestration constructs dependencies, shares query intermediates, and assembles sampled artifacts. Domain components own their interpretation and profile laws; generic field and geometry tools own reusable mathematical operations. Domain folders are not restricted to wiring.
-
-`relief/composition.py:ElevationField` owns the completed elevation: warped coastal/tectonic source relief plus world-space volcanism, impacts, and variation. It exposes `sample()`, `sample_with_gradient()`, and `sample_components()`. `WorldField.elevation` is this composed field. World sampling delegates component calculation to it, passing already-sampled source coordinates and relief inputs so the refactor does not repeat geological queries. The source gradient is pulled back through the warp Jacobian before adding world-space gradients.
-
-Continental response and subduction-preference derivatives live beside their value laws in geology; tectonic context composes them with input gradients. Coastal, terrain-noise, and tectonic gradient paths reuse intermediate values instead of evaluating a second scalar path. Scalar-only queries still avoid derivative work. Coastal and tectonic samplers require their analytic-gradient callbacks explicitly rather than advertising optional dependencies that gradient methods invoke unconditionally.
+```python
+field = generate_world_field(WorldgenConfig(seed=123))
+sample = field.geology.elevation.sample_with_hessian(points)  # points: (N, 3) world XYZ
+# sample.values: (N,), sample.gradients: (N, 3), sample.hessians: (N, 3, 3)
+components = field.geology.elevation.sample_components_with_hessian(points)
+meters = field.sample_elevation_meters_with_hessian(points, radius_m=6_371_000.0)
+```
 
 `geometry/vector.py` owns regularized vector normalization and its input-vector Jacobian. Zonal wind composes that operation with rotational velocity and the circulation coefficient; climate retains its direction, speed, and calm-region policy. The refactor preserves scalar worlds, with only floating-point-scale changes in analytical derivatives and derived slope measurements.
 
@@ -95,9 +68,9 @@ Continental response and subduction-preference derivatives live beside their val
 4. Transport the selected region velocities, pair normals, and polarity-preference vectors into the world frame, then resolve relative motion into independent convergence, divergence, and shear channels. The opening split uses SciPy smooth minimum/maximum functions, preserving the signed opening difference while allowing a narrow neutral transition. Tangential magnitude is regularized with exact zero at zero tangential motion. Crust influence and transported preference remain separate inputs to later response profiles.
 5. Evaluate continuous coastal, collision/subduction, rift/ridge, transform, and shear relief in the warped geological composition. These components remain named and independently sampleable.
 6. Add world-space volcanic rods, meteor impacts, and finally general terrain variation. Volcanic placement uses independent hotspot suitability and warped tectonic suitability, but the resulting mound shapes are never warped. The complete elevation is continuous; mesh vertices only sample it.
-7. Derive land height, water depth, slope, local relief, and roughness in the separate surface stage. These measurements do not feed back into elevation.
+There is no derived surface stage. Optional geometry operations (for example radial slope and normals) consume analytic meter-valued elevation samples only when requested. They do not infer land/water categories or calculate local relief or roughness.
 
-The engine produces a static procedural snapshot; plate rotation is a kinematic input, not a time simulation. The current continuous pipeline includes prevailing zonal circulation and a latitude-temperature baseline, but not eruption/activity states, precipitation, hydrology, or erosion.
+The engine produces a static procedural snapshot; plate rotation is a kinematic input, not a time simulation. The current continuous pipeline includes prevailing zonal circulation, latitude-temperature and wetness baselines, and a potential ocean-volume field, but not eruption/activity states, physical precipitation, connected water filling, or erosion.
 
 ### Planetary axis and prevailing circulation
 
@@ -113,12 +86,33 @@ $$
 
 On the unit sphere, tropics and polar regions flow westward; the two middle-latitude zones flow eastward. Reversals occur at ±30° and ±60°, with coefficient extrema at the equator, ±45°, and the poles. Strength varies throughout each band instead of forming plateaus with narrow transitions. The squared axial coordinate supplies north/south symmetry without an absolute-value kink. These are volumetric fields, with no surface projection or geological warp; beyond the unit sphere the wave continues oscillating rather than clamping to a polar band. The scalar wave is smooth to all derivative orders in real arithmetic; sampling exposes analytic first derivatives.
 
-`config.climate.circulation` owns `base_speed_m_s=10` and `axis_calm_radius_percent=5` (percentage of the unit reference radius). The former boundary-angle and transition-width controls have been removed: the wave determines their relationship. The rotational cross product supplies direction, not a physical planetary surface speed. Smooth normalization approaches unit direction away from the axis and goes calmly to zero on the axis; the wave coefficient and reference speed then determine the wind. Wind speed is in m/s, not a fraction of planet radius.
+`config.climate.circulation` owns `base_speed_m_s=10`. The raw rotational cross
+product supplies both direction and a distance-from-axis speed envelope:
+
+$$
+\mathbf v(\mathbf p)=U\,b(\mathbf p)(\mathbf a\times\mathbf p),
+\qquad
+\lVert\mathbf v(\mathbf p)\rVert
+=U\,|b(\mathbf p)|\,r_{\perp},
+\qquad
+r_{\perp}=\lVert\mathbf a\times\mathbf p\rVert.
+$$
+
+Here $\mathbf a$ is the unit planetary axis and $U$ is the reference speed in
+m/s at one unit from the axis with unit band magnitude. On the unit sphere,
+$r_{\perp}=\text{cos}(\phi)$ for latitude $\phi$, so the rotational envelope
+weakens toward the poles and vanishes naturally on the axis. The signed wave
+still supplies direction reversals and calm transitions at the same latitudes.
+No vector normalization or separate polar smoothing is applied. Off-sphere
+queries retain raw distance scaling and can exceed $U$; values are not capped.
+The wind Jacobian differentiates both rotation and band strength with the product
+rule. This is a procedural wind envelope, not the planet's physical surface
+rotation speed. Changing planet radius does not change wind values in m/s.
 
 `WorldField.climate.circulation.axis`, `.bands`, and `.wind` remain independently sampleable. Axis/band queries expose `sample_with_gradient()`; wind exposes `sample_with_jacobian()`, all analytically evaluated. `.circulation.sample(points)` returns immutable `axial_coordinate`, `band_strength`, and `wind_vectors_m_s` arrays; the same quantities are available through `WorldSample.climate.circulation` and `GeneratedWorld.climate.circulation`. This is a prevailing-wind component, not yet a full climate model: no meridional flow, seasons, terrain steering, or moisture transport.
 
 ```bash
-uv run python -m src.worldgen --frequency 20 --field-frequency 100 \
+uv run --extra viewer python -m src.worldgen_viewer --frequency 20 --field-frequency 100 \
   --layer wind-vectors --no-hex-edges
 ```
 
@@ -138,16 +132,62 @@ $$
 
 `config.climate.temperature` owns `equator_temperature_c=30` and `pole_temperature_c=-20`. These are configurable procedural Celsius baselines, not a physical heat-balance simulation. The quadratic is equivalent to cosine-squared latitude on the unit sphere: both hemispheres match, the equator has a smooth maximum, and the poles reach the configured polar value. It remains polynomial throughout Cartesian space, with no position normalization, clamping, geological warp, or equatorial seam. Beyond unit axial distance its values extrapolate past the polar temperature rather than staying bounded.
 
-`WorldField.climate.temperature.sample(points)` returns temperatures in Celsius; `.sample_with_gradient(points)` returns a `ScalarSample` whose Cartesian gradients are Celsius per unit coordinate. `climate/field.py` composes temperature with circulation and shares each batch's axial values. `WorldSample.climate` and `GeneratedWorld.climate` expose the independently named `temperature_c` and `circulation` results. The former top-level `.circulation` fields have been replaced by `.climate.circulation`.
+`WorldField.climate.temperature.sample(points)` returns temperatures in Celsius; `.sample_with_gradient(points)` returns a `ScalarSample` whose Cartesian gradients are Celsius per unit coordinate. `climate/field.py` composes temperature and wetness with circulation and shares each batch's axial values. `WorldSample.climate` and `GeneratedWorld.climate` expose the independently named `temperature_c`, `wetness`, and `circulation` results. The former top-level `.circulation` fields have been replaced by `.climate.circulation`.
 
 No elevation cooling, ocean-temperature response, seasons, or regional temperature noise is included yet. Temperature does not modify geology, elevation, or circulation, and its Celsius values do not scale with planet radius.
 
 ```bash
-uv run python -m src.worldgen --frequency 20 --field-frequency 100 \
+uv run --extra viewer python -m src.worldgen_viewer --frequency 20 --field-frequency 100 \
   --layer temperature --no-hex-edges
 ```
 
-**Layers → Climate → Temperature** shows the baseline. `--equator-temperature-c 35 --pole-temperature-c -25` changes its endpoints; `--rotation-axis 0 1 1` tilts the shared circulation and temperature axis.
+**Layers → Climate → Temperature** shows the baseline. `--equator-temperature-c 35 --pole-temperature-c -25` changes its endpoints; `--rotation-axis 0 1 1` tilts the shared circulation, temperature, and wetness axis.
+
+### Latitude wetness baseline
+
+`climate/wetness.py` owns `WetnessConfig` and `LatitudeWetnessField`. Wetness is
+a dimensionless procedural climate indicator from zero (dry) to one (wet),
+not atmospheric humidity, soil water, or measured precipitation. It shares the
+planetary axis with circulation and temperature but does not derive its values
+from wind speed, temperature, crust type, or water availability.
+
+`config.climate.wetness` controls these profile landmarks:
+
+| Setting | Default |
+|---|---:|
+| `equator_wetness` | 0.9 |
+| `subtropical_wetness` | 0.15 |
+| `midlatitude_wetness` | 0.7 |
+| `pole_wetness` | 0.1 |
+| `subtropical_latitude_degrees` | 30 |
+| `midlatitude_latitude_degrees` | 60 |
+
+The field smoothly interpolates the four configured levels using the shared
+C2 quintic transition in squared axial coordinate $q=(\mathbf a\cdot\mathbf p)^2$.
+Its knots are $0$, $\text{sin}^2(\phi_{\text{subtropical}})$,
+$\text{sin}^2(\phi_{\text{midlatitude}})$, and $1$. Values, first derivatives,
+and second derivatives are continuous at the equator and all joins.
+For valid levels in $[0,1]$ and ordered interior latitudes between 0 and 90
+degrees, the profile stays bounded without final-value clipping. Beyond unit
+axial distance it holds the polar level with zero gradient.
+
+Queries remain volumetric: positions are not normalized, projected onto the
+sphere, or passed through the geological warp. `.climate.wetness.sample(points)`
+returns read-only values; `.sample_with_gradient(points)` returns a
+`ScalarSample` with analytic Cartesian gradients. `.sample_from_axis(values)`
+supports the shared-axis climate composition. Wetness does not alter existing
+temperature, winds, geology, elevation, random streams, or radius scaling.
+Regional noise, ocean supply, rain shadows, and erosion are not included.
+
+```bash
+uv run --extra viewer python -m src.worldgen_viewer --frequency 20 --field-frequency 100 \
+  --layer wetness --rotation-axis 0 1 1 --no-hex-edges
+```
+
+Select **Layers → Climate → Wetness** in the viewer. Brown indicates dry areas,
+green indicates wet areas, with a fixed zero-to-one legend. Both continuous
+and hex sampling modes use the same climate field.
+
 
 
 
@@ -162,14 +202,14 @@ r(m;\sigma)=\frac{m}{\sqrt{m^2+\sigma^2}},
 =\frac{\sigma^2}{(m^2+\sigma^2)^{3/2}}.
 $$
 
-`config.relief.tectonic.motion_response_scale` supplies the positive motion scale \(\sigma\), defaulting to `1.0`. This is in motion units, not a percentage of radius or a spatial width. Larger scales weaken the response at a given motion strength; smaller scales approach saturation earlier. At \(m=\sigma\), the response is \(1/\sqrt{2}\); near zero it is approximately \(m/\sigma\).
+`config.geology.motion_response_scale` supplies the positive motion scale \(\sigma\), defaulting to `1.0`. This is in motion units, not a percentage of radius or a spatial width. Larger scales weaken the response at a given motion strength; smaller scales approach saturation earlier. At \(m=\sigma\), the response is \(1/\sqrt{2}\); near zero it is approximately \(m/\sigma\).
 
 Convergence controls collision/subduction amplitude, divergence controls rift/ridge amplitude, and the raw obliquity decomposition supplies signed transform and nonnegative shear amplitudes. Each amplitude is saturated once, before profile/detail/overlap modulation. Raw velocities, opening, convergence, divergence, shear, material interpretation, volcanic placement, and all spatial widths are unchanged. Analytic gradients include the response derivative in both independent and combined relief paths.
 
 Only the motion multiplier is bounded. Configured profile shapes, crest/detail amplification, and overlapping contributions can still combine above a single profile's reference height; final elevation is not clamped. The separate `motion_smoothing_width` still controls the regularized transform/shear decomposition, not this amplitude response.
 
 ```bash
-uv run python -m src.worldgen --seed 123 --frequency 20 \
+uv run --extra viewer python -m src.worldgen_viewer --seed 123 --frequency 20 \
   --field-frequency 160 --layer elevation --terrain-relief --water \
   --tectonic-motion-response-scale 1 --vertical-exaggeration 25
 ```
@@ -184,26 +224,30 @@ OpenSimplex2S is the standard coherent-noise primitive. Production noise is comp
 The source profile algebra uses piecewise closed-form functions with continuous first derivatives (`C1`) for valid positive smoothing scales, ridge sharpness at least one, and rod profile power at least two. Analytic first-order derivatives are propagated through the continuous elevation composition. This does not make the field globally real analytic: compact supports are piecewise smooth, and floating-point evaluations remain finite precision.
 
 - Collision crests and distributed ridge-detail peaks flatten smoothly at their centers; continental rift shoulders also have a zero center slope.
-- Shear uses a zero-preserving regularized norm. Oblique transform and pure-shear response denominators use a smooth normal magnitude, so zero relative motion is nonsingular. At small motions this intentionally replaces the former exact shear partition and scale homogeneity with smooth responses. `TectonicResponseConfig.motion_smoothing_width` owns the positive response-smoothing scale and passes it explicitly through both independent and combined relief paths.
-- Compact smoothstep and rod supports are retained: their first derivatives join zero continuously. They need not be replaced by infinite-tail smooth extrema.
-- Volcanic rod strengths use a quadratic smooth upper cap instead of hard clipping. Hotspot and tectonic rod contributions are added before the combined output is capped exactly once; placement suitability is not multiplied into queried mound shapes. The independent intraplate diagnostic caps its own output and is not fed back into this composition. `VolcanismConfig.saturation_half_width` defaults to `0.05`: the cap leaves inputs through `0.95` unchanged and reaches the exact ceiling of one at `1.05`. The amplitude knee is dimensionless, independent of spatial widths and planet radius.
+- Shear uses a zero-preserving regularized norm. Oblique transform and pure-shear response denominators use a smooth normal magnitude, so zero relative motion is nonsingular. At small motions this intentionally replaces the former exact shear partition and scale homogeneity with smooth responses. `GeologyConfig.fault.motion_smoothing_width` owns the positive response-smoothing scale and passes it through independent and combined relief paths.
+- `utilities/curves.py` owns the clamped quintic transition $\text{S}(t)=6t^5-15t^4+10t^3$ on $[0,1]$, with constant zero and one outside. `smoothstep` / `smoothstep_scalar` and their first- and second-derivative helpers share this C2 contract. Saturating the transition coordinate defines its support; it is not input validation. Regional membership, material/polarity blends, relief profiles, rod axial gates, and latitude wetness use this law rather than independent polynomial copies.
+- Compact supports are retained. Smoothstep transitions, rod axial gates, and the default cubic rod radial falloff have zero first and second derivatives at their support joins. `rod_relief` and `RodScalarField` default to `profile_power=3.0`; custom radial powers greater than two retain C2 joins. The center height and footprint radius are unchanged, but the cubic profile concentrates relief toward the center.
+- Volcanic rod strengths use a C2 quartic upper cap instead of hard clipping. Hotspot and tectonic rod contributions are added before the combined output is capped exactly once; placement suitability is not multiplied into queried mound shapes. The independent intraplate diagnostic caps its own output and is not fed back into this composition. `VolcanismConfig.saturation_half_width` defaults to `0.05`: the cap leaves inputs through `0.95` unchanged and reaches the exact ceiling of one at `1.05`. Its first and second derivatives match the identity and constant branches at both joins. `utilities/curves.py` owns the cap, `smooth_upper_bound_derivative`, and `smooth_upper_bound_second_derivative`. The amplitude knee is dimensionless, independent of spatial widths and planet radius.
 
-Engine pins [our PyFastNoiseLite fork](https://github.com/CrashHermit/PyFastNoiseLite/tree/analytic-opensimplex2s-gradients) version `0.0.8.dev2` to commit `de35cb717f52d5955519ea27a046876e7fbe5a31`, which pins [our native FastNoiseLite fork](https://github.com/CrashHermit/FastNoiseLite/tree/analytic-opensimplex2s-gradients) to `3ecd97e8f6c7627d1ad7b0fc2b4aec617f82894d`. The raw 3D OpenSimplex2S API provides analytic Cartesian gradients through `get_open_simplex2s_with_gradient(x, y, z)` and `gen_open_simplex2s_with_gradient_from_coords(coords)`. The batch API accepts float32 XYZ rows `(3, N)` and returns values `(N,)` plus gradients `(N, 3)`, including configured frequency and internal orientation. The corresponding `get_open_simplex2s_with_hessian()` and `gen_open_simplex2s_with_hessian_from_coords()` additionally return symmetric Cartesian Hessians `(N, 3, 3)`.
+Engine pins [our PyFastNoiseLite fork](https://github.com/CrashHermit/PyFastNoiseLite/tree/analytic-opensimplex2s-third-derivatives) version `0.0.8.dev3` to commit `c8978da84b4455a7894c1e380a69bddd9f4f4e92`, which pins [our native FastNoiseLite fork](https://github.com/CrashHermit/FastNoiseLite/tree/analytic-opensimplex2s-third-derivatives) to `2d6eb4f7d406617b3f0320af2c751ba90753d0e7`. The raw 3D OpenSimplex2S API provides analytic Cartesian gradients through `get_open_simplex2s_with_gradient(x, y, z)` and `gen_open_simplex2s_with_gradient_from_coords(coords)`. The batch API accepts float32 XYZ rows `(3, N)` and returns values `(N,)` plus gradients `(N, 3)`, including configured frequency and internal orientation. The corresponding `get_open_simplex2s_with_hessian()` and `gen_open_simplex2s_with_hessian_from_coords()` additionally return symmetric Cartesian Hessians `(N, 3, 3)`. The `get_open_simplex2s_with_third_derivatives()` and `gen_open_simplex2s_with_third_derivatives_from_coords()` APIs return all lower orders plus third derivatives `(N, 3, 3, 3)` in one native pass. Lower-order entry points do not calculate third tensors.
 
-The corrected 3D OpenSimplex2S kernel includes every positive compact-support corner contribution. Four opposite-corner pairs on each of two cubic lattices give eight provably sufficient candidates; pair switches occur only where both contributions are zero. This previously removed the inherited corner-selection discontinuities. Contributions, gradients, and Hessians join continuously in real arithmetic; finite-precision coordinate quantization and rounding remain. The Hessian addition preserves existing scalar values and gradients. Two-dimensional OpenSimplex2S and the other noise algorithms are unchanged.
+The corrected 3D OpenSimplex2S kernel includes every positive compact-support corner contribution. Four opposite-corner pairs on each of two cubic lattices give eight provably sufficient candidates; pair switches occur only where both contributions are zero. This previously removed the inherited corner-selection discontinuities. Contributions and derivatives through order three join continuously in real arithmetic; finite-precision coordinate quantization and rounding remain. The third-derivative addition preserves existing scalar values, gradients and Hessians. Two-dimensional OpenSimplex2S and the other noise algorithms are unchanged.
 
 `field/differential.py` defines immutable `ScalarSample(values, gradients)` with shapes `(N,)` and `(N, 3)`, and `VectorSample(values, jacobians)` with shapes `(N, 3)` and `(N, output_axis, input_axis)`. Query methods take arbitrary XYZ positions; they do not require a region ID, mesh, resolution, or probing neighborhood.
-`ScalarHessianSample` adds Hessians with shape `(N, 3, 3)`; `VectorHessianSample` adds map Hessians with shape `(N, output_axis, input_axis, input_axis)`. These second-order APIs are available for noise and coordinate warps. Final elevation still exposes first-order gradients.
+`field/protocols.py` defines structural scalar, vector and coordinate-field contracts. A scalar field provides `sample`, `sample_with_gradient`, and `sample_with_hessian`; scalar responses provide value, first derivative and second derivative. `ConstantScalarField`, `ScaleScalarField`, `ProductScalarField`, and `ResponseScalarField` compose these contracts without runtime capability checks or eager higher-order work.
+`ScalarHessianSample` adds Hessians `(N, 3, 3)`; `VectorHessianSample` adds map/vector Hessians `(N, output_axis, input_axis, input_axis)`. `ScalarThirdDerivativeSample` and `VectorThirdDerivativeSample` add a third input axis. Third derivatives of normalized noise and forward/inverse shear coordinate maps differentiate transported kinematics twice without numerical probes. Continuous geology, relief contributions and final elevation expose analytic Hessians; ownership labels and diagnostic extrema are not advertised as differentiable fields.
 
-- Noise fBm, normalized noise, and parameter multipliers expose analytic gradients and Hessians from the pinned noise backend. The forward and inverse shear transforms expose chain-rule Jacobians and Hessians; inverse shears run in reverse order.
-- Regional memberships, pair overlap, Euler motion, material and polarity, coastal relief, tectonic responses, world-space volcanic rods and impacts, and final terrain variation propagate their analytic derivatives. `SourceReliefField.sample_source_with_gradient()` contains coastal and tectonic contributions only; `WorldField` adds the world-space components and their gradients.
+- Noise fBm and normalized noise expose analytic derivatives through third order; parameter multipliers expose gradients and Hessians. Normalization uses the backend's trusted raw range and the fixed octave-amplitude bound, without query-dependent extrema or clipping. The forward and inverse shear transforms expose chain-rule Jacobians, Hessians and third tensors; inverse shears run in reverse order. `NoiseShearField` supplies one coherent offset/derivative implementation to `ShearWarpField`; each query requests only its required order.
+- Regional memberships, pair overlap, Euler motion, material and polarity, coastal relief, tectonic responses, world-space volcanic rods and impacts, and final terrain variation propagate analytic Hessians. `GeologyField.elevation.sample_components_with_hessian()` shares geological preparation and exposes named contributions; world-space components are added after scalar pullback, including coordinate-map curvature.
+- `RodScalarField.sample_with_hessian(points)` returns immutable values, gradients, and Cartesian Hessians. `field/rod.py` owns analytic coordinate, axial-gate, and relief Hessian functions; `field/differential.py` owns reusable scalar product and chain rules. Its `width_multiplier`, `length_multiplier`, and `height_multiplier` inputs are complete scalar field objects; `None` explicitly means the identity multiplier. Each query requests only its derivative order. Contributions are accumulated one rod at a time without a query-by-rod Hessian tensor. Existing compiled value and gradient paths are unchanged; the Hessian path uses vectorized per-rod composition.
+- `VolcanicField.sample_with_hessian(points)` returns `VolcanicHessianSample`, with independently accessible `strength` and radius-fraction `relief` as `ScalarHessianSample` records. It combines hotspot and tectonic rod derivatives, including `intraplate_strength`, then applies the shared amplitude cap once via the scalar Hessian chain rule. The cap's second-derivative gradient-outer-product term is included before relief scaling. Existing value and gradient paths remain separate and do not calculate Hessians. All queries use world XYZ; no numerical probing, vector transport, or warp third derivatives are needed for this component.
 - For the world-to-source coordinate map, scalar gradients and normals use the transposed Jacobian; normals are then normalized. Source vectors use an inverse-Jacobian solve, not the same transformation as normals. `geometry/differential.py` supplies forward and reverse transport for vectors, covectors, and normals.
-- `TransportedBoundaryVectorField` composes source pair selection with vector/normal transport. Those same transported inputs drive generated geological interactions and are exposed by `WorldField.region_velocity.sample()` and `sample_boundary_vectors()`. `region_velocity.sample_with_jacobian()` also exposes world-coordinate velocity derivatives.
-- `WorldField.elevation.sample_with_gradient()` returns final radius-fraction elevation and its Cartesian gradient. `sample_elevation_meters_with_gradient()` scales both by the requested radius. Surface point slope and radial-surface normals use these gradients; local relief and roughness remain finite-footprint statistics.
+- `TransportedBoundaryVectorField` composes source pair selection with vector/normal transport. Those same transport laws drive generated geological interactions and are exposed by `WorldField.geology.region_velocity.sample()` and `WorldField.geology.sample_boundary_vectors()`. Owner-selected velocity reuses `RegionRotationField` through `PushforwardVectorField` and `ReparameterizedVectorField`, rather than duplicating owner lookup and transport inside boundary fields. `geology.region_velocity.sample_with_jacobian()` also exposes world-coordinate velocity derivatives.
+`WorldField.geology.elevation.sample_with_gradient()` and `sample_with_hessian()` return radius-fraction heights and derivatives with respect to normalized Cartesian inputs. The corresponding meter APIs scale values, gradients and Hessians linearly by the requested radius; they do not change the input-coordinate units. `geometry.height.radial_surface_slope()` and `radial_surface_normals()` derive geometry from the analytic meter gradient on demand; no neighborhood probing or water classification is involved.
 
-Kinematic value queries evaluate the warp Jacobians required for transport, but do not calculate Hessians. Gradient queries additionally use analytic warp Hessians to differentiate changing transported velocities and normals, including the normal-derivative term in opening, shear, and polarity. No numerical neighborhood probing is used. Custom injected value-only functions remain usable for value queries; derivative queries assume corresponding analytic callbacks are supplied. `PushforwardVectorField` changes vector components while retaining source query coordinates; `ReparameterizedVectorField` composes coordinates without transporting those components a second time.
+Kinematic value queries evaluate only the warp Jacobians required for transport. Gradient queries additionally use analytic warp Hessians; Hessian queries use warp third derivatives. Transported normals differentiate the inverse-transpose solve and normalization, not the vector pushforward equation. `PushforwardVectorField` changes vector components while retaining source query coordinates; `ReparameterizedVectorField` composes coordinates without transporting components a second time.
 
-Inputs, outputs, and paired derivative callbacks are trusted. Field construction and derivative sampling do not add validation, retries, numerical fallback, or repair logic.
+Inputs and outputs are trusted. Static field/provider protocols replace scalar and vector callback bundles without runtime capability checks. Field construction and derivative sampling add no validation, retries, numerical fallback, or repair logic. Compact supports, amplitude caps and identity operators are deliberate mathematical definitions.
 
 Float32 noise coordinates, particularly the large per-octave offsets, limit finite-difference diagnostics at tiny step sizes. Analytic gradients describe the underlying smooth noise composition; they do not differentiate floating-point rounding. Categorical ownership, ownership-selected velocity jumps, and diagnostic extrema are not globally differentiable terrain inputs.
 
@@ -212,12 +256,11 @@ Float32 noise coordinates, particularly the large per-octave offsets, limit fini
 
 Configuration is separated from results:
 
-- `WorldgenConfig` controls seed, mesh subdivision frequency, planetary settings, warp, geology, relief, climate, and surface measurements.
-- `GeologyConfig` controls plate seeds and rotation speeds, the smooth opening-motion transition, crust seeds and transition width, crust density variation, material blending, and subduction preference.
+`WorldgenConfig` controls seed, mesh subdivision frequency, planetary settings, warp, geology, and climate.
+- `GeologyConfig` aggregates plate, crust, boundary-motion, material-blend, polarity, density, erodibility, coastal, convergence, divergence, fault, ridge-detail, volcanism, impacts, variation and shared motion-response settings.
 - `--opening-smoothing-width` sets the positive SciPy smooth-extrema transition for convergence/divergence. The default `0.01` creates a narrow neutral blend; the former width-zero hard split has been removed. `GeologyConfig.boundary_motion.shear_smoothing` independently controls tangent-magnitude regularization in motion units.
-- `config.relief.tectonic.motion_smoothing_width` controls transform/shear response regularization in motion units, defaulting to `0.01`. It is independent of the geological tangent-magnitude smoothing above. Lower-level fault response functions require an explicit `smoothing` argument rather than choosing a hidden default.
-- `TectonicResponseConfig` owns the subduction arc and trench defaults. The lower-level `blend_subduction_orientations()` helper requires an explicit profile configuration and both amplitude multipliers; standalone calls do not choose a second set of geological defaults.
-- `PlanetConfig.radius_m` sets the output scale. Elevation heights are configured as percentages of radius; source-space profile widths use unit-radius fractions or percentages as named by their configuration field. Surface footprint is a percentage of circumference.
+- `config.geology.fault.motion_smoothing_width` controls transform/shear response regularization in motion units, defaulting to `0.01`. It is independent of the geological tangent-magnitude smoothing above. Collision/subduction and rift/ridge profiles are owned by convergence and divergence settings respectively.
+`PlanetConfig.radius_m` sets the output scale. Elevation heights are configured as percentages of radius; source-space profile widths use unit-radius fractions or percentages as named by their configuration field.
 - The CLI builds one `WorldgenConfig`, derives generation defaults from it, and applies overrides with `replace()` so nested noise and unrelated settings are retained. The default `--frequency` is therefore `40`, matching the central configuration rather than the former CLI-only value `20`. Display-only settings such as `--field-frequency` remain viewer choices.
 
 Example arbitrary-point query:
@@ -238,36 +281,109 @@ height = field.sample_elevation_meters_with_gradient(
 )
 elevation_m = height.values
 gradient_xyz = height.gradients  # meters per unit Cartesian coordinate
-divergence = field.divergence.sample_with_gradient(points)
-coordinates = field.warp.sample_with_jacobian(points)
-original_points = field.warp.inverse(coordinates.values)
-region_velocities = field.region_velocity.sample(points)
-boundary_pairs = field.sample_boundary_vectors(points)
+divergence = field.geology.divergence.sample_with_gradient(points)
+erodibility = field.geology.erodibility.sample_with_gradient(points)
+wetness = field.climate.wetness.sample_with_gradient(points)
+coordinates = field.geology.warp.sample_with_jacobian(points)
+original_points = field.geology.warp.inverse(coordinates.values)
+region_velocities = field.geology.region_velocity.sample(points)
+boundary_pairs = field.geology.sample_boundary_vectors(points)
 ```
 
-The array fields on `WorldSample.geology` and `WorldSample.elevation` are read-only and aligned with the query positions. Geology exposes `plate_ids`, `crust_region_ids`, `continental_mask`, continuous `continental_weight`, subduction-preference strength, region overlap, convergence, divergence, and shear. Elevation exposes coastal, convergent, divergent, transform, shear, total tectonic, volcanic strength/relief, impact relief, terrain variation, and total elevation. The old volcanic-potential diagnostic was removed: without the old concentration gate it duplicated volcanic strength.
+The array fields on `WorldSample.geology` are read-only and aligned with the query positions. The flat sample contains plate and crust ownership, continuous continental weight, subduction-preference strength, region overlap, convergence, divergence, shear, coastal elevation, volcanic strength and relief, convergent, divergent, transform, shear and total tectonic relief, impact relief, terrain variation, and total elevation.
 
-`BoundaryResponseField` callbacks return one complete contribution per active region pair, including the desired overlap weighting. The field only sums those contributions into query positions; it does not multiply by influence again.
+`GeneratedWorld` holds the sampled mesh artifact (`mesh`, `geology`, and `climate`) alongside the reusable `field`. The continuous field can therefore be sampled again at finer or irregular coordinates without regenerating the seed layout.
 
-`GeneratedWorld` holds the sampled mesh artifact (`mesh`, `geology`, `elevation`, `surface`, and `climate`) alongside the reusable `field` and `surface_field`. The continuous field can therefore be sampled again at finer or irregular coordinates without regenerating the seed layout.
+### Spherical volume influence
+
+`field/volume.py` owns `SphericalVolumeConfig` and `SphericalVolumeField`.
+The field is defined throughout Cartesian space: one in the interior, zero
+outside, with a C2 quintic transition centered on the configured radius.
+`radius`, full `transition_width`, and `center` use the query coordinate units,
+not meters or percentages. Supply a positive width smaller than twice the radius
+so the center lies in the constant interior. The radius itself has influence 0.5;
+full influence ends at `radius - transition_width / 2`, and support ends at
+`radius + transition_width / 2`.
+
+The primitive exposes `sample`, `sample_with_gradient`, and `sample_with_hessian`
+with readonly arrays, including zero derivatives at the center and support joins.
+It composes with existing scalar-field tools without a mesh or numerical probing.
+Hydrology uses it as an unwarped sea-level volume. It does not establish exposed
+water, ocean connectivity, or lake extent.
+
+### Potential ocean volume
+
+`hydrology/ocean.py` owns `OceanConfig` and `OceanField`. The hydrology config
+aggregates the process under `config.hydrology.ocean`. The water fills the
+spherical sea-level volume everywhere, without any continental/oceanic-crust
+mask. It never samples elevation, subtracts ground, or searches for connectivity.
+The filled volume is unwarped world-space geometry. Later exclusions can be
+composed separately without changing its sea-level reference.
+
+```python
+world = generate_world_field(WorldgenConfig(seed=2026))
+ocean = world.hydrology.ocean
+influence = ocean.sample(points)
+derivatives = ocean.sample_with_hessian(points)
+sea_level = ocean.sea_level.sample(points)
+```
+
+`sea_level_height_percent` defaults to zero and `transition_width_percent` to
+2 percent of planet radius. Construction uses normalized radius one plus the
+configured height fraction; changing physical planet radius scales these lengths
+in meters without changing normalized geography. Influence is 0.5 at the sea-level
+surface. Values, gradients and Hessians are independently queryable and readonly.
+
+This is potential volume, including portions inside solid terrain, not actual
+exposed water or depth. It includes the space over continental shelves, bays and
+inland depressions alike; no basin exclusion is performed yet. Hydrology remains
+demand-driven through `world.hydrology`; `WorldSample` and `GeneratedWorld` retain
+geology/climate snapshots without eagerly sampling or storing this volume.
+The viewer's water toggle is still only a sea-level reference and does not render
+the ocean field.
+
+### Material erodibility
+
+`geology/erodibility.py` owns `ErodibilityConfig` and `ErodibilityField`, reusing
+the existing OpenSimplex2S normalized noise and analytic gradients. Erodibility
+is dimensionless: zero means resistant material, one means easily eroded.
+`config.geology.erodibility` supplies a midpoint (default `0.5`), variation
+strength (`0.35`), and an ordinary `NoiseConfig` (three octaves, base frequency
+`2.0`, lacunarity `2.0`, persistence `0.5`). The mapping is
+$e(\mathbf p)=m+a[2N(\mathbf p)-1]$, with configured range $[m-a,m+a]$;
+the midpoint is not a guaranteed spatial average. Valid settings are trusted
+to keep this range within $[0,1]$. Zero variation produces constant material
+erodibility and zero gradients.
+
+`field.geology.erodibility` is an independently sampleable world-coordinate
+view over its source process and shared warp. It exposes `sample` and
+`sample_with_gradient`, accepts arbitrary volumetric positions, and returns
+read-only arrays. Its independent random stream preserves existing geography
+and volcanic placement.
+
+This is a material property, not erosion activity or an elevation adjustment.
+It has no slope, sea-level, or continental/oceanic bias and does not currently
+modify elevation. Weathering and later surface processes can consume its
+samplers without depending on the full geological field.
+
 
 ## Visualization
 
-Run the interactive viewer:
+Run the interactive viewer with its optional graphics dependencies:
 
 ```bash
-uv run python -m src.worldgen --seed 2026 --frequency 20 --layer elevation
+uv run --extra viewer python -m src.worldgen_viewer --seed 2026 --frequency 20 --layer elevation
 ```
 
 The desktop viewer uses a native Qt window (`PySide6` + `pyvistaqt`), with no buttons or sliders drawn over the globe:
 
-- **Layers** groups diagnostics into Geography, Tectonic relief, Motion, Partitions and material, Volcanism, Surface, and Climate. Exactly one layer is selected at a time.
+- **Layers** groups diagnostics into Geography, Tectonic relief, Motion, Partitions and material, Volcanism, Geometry, and Climate. Geometry slope is computed on demand; no surface-measurement layers are stored. Exactly one layer is selected at a time.
 - **View** toggles terrain relief, water, hex outlines, continuous-field sampling, and the dockable Settings panel. **Reset camera** (`Home`) fits the globe.
 - **Settings → Display** adjusts vertical exaggeration using a numeric input or slider. These changes do not regenerate the world.
 - **Settings → Generation** changes plate count. Click **Rebuild world**, or use **Generation → Rebuild world** (`Ctrl+R`), to apply it. Merely editing the count does not start expensive generation.
 - **File → Save screenshot** (`Ctrl+S`) exports the globe without the surrounding window controls.
 
-By default, scalar layers sample the continuous field on the dense display mesh. Use `--hex-samples`, or disable **View → Continuous field**, to use generated hex samples. Categorical and surface-measurement layers always use hex samples.
+By default, scalar layers sample the continuous field on the dense display mesh. Use `--hex-samples`, or disable **View → Continuous field**, to use generated hex samples. Categorical layers always use hex samples; slope follows the selected sample positions and obtains an analytic meter gradient only when selected.
 
 Rebuilding retains the seed, other generation settings, selected layer, camera,
 and display toggles. Generation, display-update, and total elapsed seconds appear
@@ -275,43 +391,45 @@ in the Settings panel and status bar and are printed to the terminal.
 The rebuild remains synchronous, with a busy cursor while it runs. Automatic
 elevation color limits are recalculated; explicit CLI color limits remain fixed.
 
-`render/viewer.py` owns the rendering scene and accepts an injected plotter;
-`render/window.py` owns native menus and controls; `render/rebuild.py` owns
+`src/worldgen_viewer/viewer.py` owns the rendering scene and accepts an injected plotter;
+`src/worldgen_viewer/window.py` owns native menus and controls; `src/worldgen_viewer/rebuild.py` owns
 toolkit-independent regeneration and timing. Off-screen screenshots and rotation
-GIFs use the scene directly without creating a Qt application.
+GIFs use the scene directly without creating a Qt application. The sibling
+`src/worldgen` engine exposes `generate_world_field` and `generate_world` without
+importing graphics libraries. The viewer extra is not required for programmatic generation.
 
 Try it at a known generation and display resolution:
 
 ```bash
-uv run python -m src.worldgen --seed 123 --frequency 20 --field-frequency 120 \
+uv run --extra viewer python -m src.worldgen_viewer --seed 123 --frequency 20 --field-frequency 120 \
   --layer elevation --water --vertical-exaggeration 25 --no-hex-edges
 ```
 
 Display radial relief with the water surface:
 
 ```bash
-uv run python -m src.worldgen --layer elevation --water \
+uv run --extra viewer python -m src.worldgen_viewer --layer elevation --water \
   --vertical-exaggeration 25 --no-hex-edges
 ```
 
-`--water` shows a sea-level surface and enables radial terrain relief. `--sea-level` remains an alias.
+`--water` displays a sea-level reference sphere while enabling radial terrain relief; it does not classify water or infer depth. `--sea-level` remains an alias.
 
 Render a screenshot without opening a window:
 
 ```bash
-uv run python -m src.worldgen --frequency 20 --field-frequency 80 \
+uv run --extra viewer python -m src.worldgen_viewer --frequency 20 --field-frequency 80 \
   --layer elevation --water --vertical-exaggeration 25 \
   --off-screen --screenshot /tmp/world-water.png
 ```
 
-`--frequency` sets generated hex resolution; `--field-frequency` sets the dense visualization mesh resolution. `--radius-m` controls the physical planet radius. `--elevation-min` and `--elevation-max` set color limits in meters without changing the generated field. `--rotation-gif PATH` renders the selected layer as an off-screen rotating GIF. Run `uv run python -m src.worldgen --help` for the full configuration and display options. Layer names are defined in `src/worldgen/render/layers.py`.
+`--frequency` sets generated hex resolution; `--field-frequency` sets the dense visualization mesh resolution. `--radius-m` controls the physical planet radius. `--elevation-min` and `--elevation-max` set color limits in meters without changing the generated field. `--rotation-gif PATH` renders the selected layer as an off-screen rotating GIF. Run `uv run --extra viewer python -m src.worldgen_viewer --help` for the full configuration and display options. Layer names are defined in `src/worldgen_viewer/layers.py`.
 
 Subduction trench depth is scaled independently from the convergence field and overriding arc. The default `--subduction-trench-depth-multiplier 0.5` halves the previous trench depth without changing the arc or the shared interaction width; use `1.0` to render the previous trench strength.
 
 Inspect volcanic relief with a denser display mesh and an explicitly stronger preview amplitude:
 
 ```bash
-uv run python -m src.worldgen --seed 123 --plate-count 64 \
+uv run --extra viewer python -m src.worldgen_viewer --seed 123 --plate-count 64 \
   --frequency 40 --field-frequency 240 \
   --plate-transition-half-width-percent 25 --terrain-variation-percent 0.012 \
   --volcanic-height-percent 0.0314 --terrain-relief \
@@ -320,43 +438,32 @@ uv run python -m src.worldgen --seed 123 --plate-count 64 \
 
 Use `volcanic-strength` and `volcanic-relief` to inspect the placed mounds. The default maximum height remains `0.0047%` of radius; the preview above uses `0.0314%`.
 
-`config.relief.volcanism` configures two independent populations: `hotspot_count=48` and `tectonic_count=48`. Both use `candidate_count=4096` unit-direction candidates. Hotspot placement is biased by independent coherent noise; tectonic placement favors the overriding-side subduction-arc response and a separately weighted divergent contribution (`divergence_strength=0.5`), suppressed by continental-collision influence. There is no shear-based volcanic term; the existing smooth normal-motion split retains its small neutral baseline. Selection uses weights raised to `hotspot_bias=2` or `tectonic_bias=2`: increasing a bias concentrates placement, not mound height. This is probabilistic concentration, not guaranteed chains or clusters. Candidate resolution is fixed and configurable; there are no retries or fallback placements.
+`config.geology.volcanism` configures the two volcanic populations, candidate selection, suitability, and rod dimensions. Their rods are sampled directly in world XYZ; suitability is used for construction only. See `GeologyConfig.volcanism` and the CLI controls below.
 
 CLI controls are `--hotspot-count`, `--tectonic-volcano-count`, `--volcanic-candidate-count`, `--hotspot-placement-bias`, `--tectonic-placement-bias`, and `--volcanic-height-percent`. Python configuration separately controls each population's `*_width_min_percent`, `*_width_max_percent`, `*_length_percent`, and amplitude range. Spatial and elevation percentages scale with planet radius. Set either count to zero without changing the other population's random stream.
 
 `field.seeds.select_weighted_seeds(candidates, weights, count, rng=...)` selects without replacement from trusted nonnegative weights and knows nothing about fields or volcanism. Callers generate candidates, normalize direction seeds before sampling suitability, then compose selection with any scalar field. `VolcanicField.hotspot_suitability()` and `tectonic_suitability()` expose world-coordinate placement values and have matching `_with_gradient()` methods. The tectonic guide queries warped geology; selection happens once during construction.
 
-`WorldField.volcanism` owns `hotspots` and `tectonic_rods`, both reusable `RodScalarField` instances with fixed per-rod dimensions and amplitudes. Elevation queries sample these rods directly at world XYZ without suitability queries, shape-noise modulation, or geological warping. `sample_intraplate(points)` exposes the bounded hotspot contribution. The old broad volcanic-arc relief and concentration/noise-gate controls were replaced, not retained as alternate paths. Fine display meshes are needed to resolve small mounds.
+`WorldField.geology.volcanism` owns `hotspots` and `tectonic_rods`, both reusable `RodScalarField` instances with fixed per-rod dimensions and amplitudes. `VolcanismConfig.rod_profile_power` defaults to `3.0` for C2 radial support joins. Elevation queries sample these rods directly at world XYZ without suitability queries, shape-noise modulation, or geological warping. `sample_intraplate(points)` exposes the bounded hotspot contribution.
 
 ### Meteor impacts
 
-`relief/impact.py` colocates `ImpactConfig`, the crater profile, and the independently sampleable `ImpactField`. Origin-based, one-sided rods use the same direction-seed and rod-coordinate tools as volcanic placement, but are evaluated in **world coordinates after the geological warp**, not stretched with the source geology. Each rod contributes a negative bowl and raised annular rim, then returns exactly to zero outside its footprint. Overlapping impacts add. There are no age records, cell masks, separate influence fields, or noise modulation.
+`geology/impact.py` colocates `ImpactConfig`, the crater profile, and the independently sampleable `ImpactField`. Origin-based, one-sided rods use the same direction-seed and rod-coordinate tools as volcanic placement, but are evaluated in world coordinates, not stretched with source geology. Each rod contributes a negative bowl and raised annular rim, then returns exactly to zero outside its footprint. Overlapping impacts add.
 
-`WorldField.impact_relief.sample(points)` returns radius-fraction relief; `sample_with_gradient(points)` returns its analytic Cartesian gradient through the existing `ScalarSample` contract. The radial profile has C2 joins; the shared axial smoothstep taper is C1. Rods extend beyond the unit sampling surface so their tip taper does not suppress the crater. The total elevation and its gradient include impacts before final terrain variation, and `WorldSample.elevation.impact_relief` exposes the sampled contribution separately.
+`WorldField.geology.impact_relief.sample(points)` returns radius-fraction relief; `sample_with_gradient(points)` returns its analytic Cartesian gradient through the existing `ScalarSample` contract. The radial profile and shared axial smoothstep taper have C2 joins. `WorldSample.geology.impact_relief` exposes the sampled contribution.
 
-Configure `config.relief.impacts`: `count` defaults to 16; `radius_min_percent` / `radius_max_percent` to 0.8 / 3.0; `depth_min_percent` / `depth_max_percent` to 0.003 / 0.02; `rim_height_min_percent` / `rim_height_max_percent` to 0.0005 / 0.004. These are percentages of planet radius, not hardcoded meter lengths. Radius is the **outer footprint radius**. `rim_width_fraction=0.25` sets the annulus width relative to that radius; `length_percent=180` and `taper_fraction=0.1` control axial support. Set `count=0` to disable impacts without changing any other generation stream.
+Configure `config.geology.impacts`: `count` defaults to 16; `radius_min_percent` / `radius_max_percent` to 0.8 / 3.0; `depth_min_percent` / `depth_max_percent` to 0.003 / 0.02; `rim_height_min_percent` / `rim_height_max_percent` to 0.0005 / 0.004. These are percentages of planet radius. `rim_width_fraction=0.25`, `length_percent=180`, and `taper_fraction=0.1` control the rim and axial support. Set `count=0` to disable impacts without changing any other generation stream.
 
 Inspect the contribution independently, then select `elevation` in the viewer to see the composed result:
 
 ```bash
-uv run python -m src.worldgen --seed 123 --frequency 20 \
+uv run --extra viewer python -m src.worldgen_viewer --seed 123 --frequency 20 \
   --field-frequency 160 --layer impact-relief --terrain-relief \
   --vertical-exaggeration 25 --no-hex-edges
 ```
 
 Small craters can be missed by coarse display meshes; increasing display resolution samples the same field, rather than regenerating impacts.
 
-
-
-Generate the mobile-friendly crust/elevation gallery for seeds 123, 2026, and 31415:
-
-```bash
-uv run python experiments/crust_material_gallery.py \
-  --output /tmp/crust-material-gallery --frequency 20 \
-  --field-frequency 80 --radius-m 6371000
-```
-
-The output contains `crust-material.html`, a JSON manifest, and matched field/hex/elevation images. Set `--radius-m` to compare another planet scale; the configured percentages remain unchanged.
 
 ## CPU field execution
 
@@ -371,7 +478,7 @@ Volcanic rod fields use compiled value-only and analytic-gradient kernels. Large
 Numba chooses the available worker count by default. To limit it, set `NUMBA_NUM_THREADS` before starting Python:
 
 ```bash
-NUMBA_NUM_THREADS=4 uv run python -m src.worldgen --seed 123 --frequency 20
+NUMBA_NUM_THREADS=4 uv run --extra viewer python -m src.worldgen_viewer --seed 123 --frequency 20
 ```
 
 Use `NUMBA_NUM_THREADS=1` for single-worker execution. Worker-count performance depends on the machine and workload; more workers are not always faster. First use of a new kernel signature includes compilation, so compare warmed rebuilds separately from startup.
@@ -381,6 +488,7 @@ Use `NUMBA_NUM_THREADS=1` for single-worker execution. Worker-count performance 
 
 ```bash
 uv run pytest --import-mode=importlib --assert=plain test/worldgen
-uv run ruff check src/worldgen test/worldgen experiments
-uv run ruff format --check src/worldgen test/worldgen experiments
+uv run --extra viewer pytest --import-mode=importlib --assert=plain test
+uv run ruff check src/worldgen src/worldgen_viewer test/worldgen test/worldgen_viewer
+uv run ruff format --check src/worldgen src/worldgen_viewer test/worldgen test/worldgen_viewer
 ```

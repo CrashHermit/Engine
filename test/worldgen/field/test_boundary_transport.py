@@ -13,6 +13,45 @@ from src.worldgen.field.region_overlap import RegionOverlapField
 from src.worldgen.field.voronoi import VoronoiField3D
 
 
+class PolynomialMap:
+    def __init__(self, matrix=None, quadratic=0.0, cubic=0.0):
+        self.matrix = np.eye(3) if matrix is None else np.asarray(matrix, dtype=float)
+        self.quadratic = quadratic
+        self.cubic = cubic
+
+    def sample(self, points):
+        points = np.asarray(points, dtype=np.float64)
+        values = points @ self.matrix.T
+        values[:, 0] += (
+            self.quadratic * points[:, 1] ** 2 + self.cubic * points[:, 1] ** 3
+        )
+        return values
+
+    def sample_with_jacobian(self, points):
+        points = np.asarray(points, dtype=np.float64)
+        jacobians = np.broadcast_to(self.matrix, (len(points), 3, 3)).copy()
+        jacobians[:, 0, 1] += (
+            2 * self.quadratic * points[:, 1] + 3 * self.cubic * points[:, 1] ** 2
+        )
+        return VectorSample(self.sample(points), jacobians)
+
+    def sample_with_hessian(self, points):
+        first = self.sample_with_jacobian(points)
+        hessians = np.zeros((len(points), 3, 3, 3))
+        hessians[:, 0, 1, 1] = 2 * self.quadratic + 6 * self.cubic * points[:, 1]
+        return VectorHessianSample(first.values, first.jacobians, hessians)
+
+    def sample_with_third_derivatives(self, points):
+        second = self.sample_with_hessian(points)
+        thirds = np.zeros((len(points), 3, 3, 3, 3))
+        thirds[:, 0, 1, 1, 1] = 6 * self.cubic
+        from src.worldgen.field.differential import VectorThirdDerivativeSample
+
+        return VectorThirdDerivativeSample(
+            second.values, second.jacobians, second.hessians, thirds
+        )
+
+
 def _fields(transform):
     partition = VoronoiField3D(np.array([[-1.0, 0.0, 0.0], [1.0, 0.0, 0.0]]))
     regions = RegionInfluenceField(partition, RegionInfluenceConfig(0.8))
@@ -21,42 +60,13 @@ def _fields(transform):
         partition,
         np.array([[0.2, -0.1, 0.3], [-0.1, 0.4, 0.2]]),
     )
-    raw = BoundaryVectorField(
-        overlap, rotation.sample_regions, rotation.sample_regions_with_jacobian
-    )
-    transported = TransportedBoundaryVectorField(raw, transform[0], transform[1])
+    raw = BoundaryVectorField(overlap, rotation)
+    transported = TransportedBoundaryVectorField(raw, transform)
     return BoundaryMotionField(raw), BoundaryMotionField(transported), transported
 
 
-def _identity(points):
-    points = np.asarray(points, dtype=np.float64)
-    jacobians = np.broadcast_to(np.eye(3), (len(points), 3, 3)).copy()
-    return VectorSample(points, jacobians)
-
-
-def _identity_hessian(points):
-    mapping = _identity(points)
-    return VectorHessianSample(
-        mapping.values, mapping.jacobians, np.zeros((len(points), 3, 3, 3))
-    )
-
-
-def _quadratic(points):
-    points = np.asarray(points, dtype=np.float64)
-    jacobians = np.broadcast_to(np.eye(3), (len(points), 3, 3)).copy()
-    jacobians[:, 0, 1] = 0.4 * points[:, 1]
-    return VectorSample(points, jacobians)
-
-
-def _quadratic_hessian(points):
-    mapping = _quadratic(points)
-    hessians = np.zeros((len(points), 3, 3, 3), dtype=np.float64)
-    hessians[:, 0, 1, 1] = 0.4
-    return VectorHessianSample(mapping.values, mapping.jacobians, hessians)
-
-
 def test_identity_transport_reproduces_raw_pairs_and_motion():
-    raw, transported, field = _fields((_identity, _identity_hessian))
+    raw, transported, field = _fields(PolynomialMap())
     points = np.array([[0.03, 0.12, -0.2], [0.0, 0.0, 0.0], [3.0, 0, 0]])
     raw_sample = raw.vectors.sample(points)
     mapped_sample = transported.vectors.sample(points)
@@ -87,19 +97,7 @@ def test_identity_transport_reproduces_raw_pairs_and_motion():
 def test_affine_transport_maps_vectors_and_covectors_with_invariant_opening_sign():
     matrix = np.array([[1.4, 0.25, 0.0], [0.0, 0.8, 0.1], [0.0, 0.0, 1.2]])
 
-    def affine(points):
-        points = np.asarray(points, dtype=np.float64)
-        values = points @ matrix.T
-        jacobians = np.broadcast_to(matrix, (len(points), 3, 3)).copy()
-        return VectorSample(values, jacobians)
-
-    def affine_hessian(points):
-        mapping = affine(points)
-        return VectorHessianSample(
-            mapping.values, mapping.jacobians, np.zeros((len(points), 3, 3, 3))
-        )
-
-    raw, transported, _ = _fields((affine, affine_hessian))
+    raw, transported, _ = _fields(PolynomialMap(matrix=matrix))
     points = np.array([[0.03, 0.12, -0.2]])
     raw_pairs = raw.vectors.sample(points)
     world_pairs = transported.vectors.sample(points)
@@ -120,7 +118,7 @@ def test_affine_transport_maps_vectors_and_covectors_with_invariant_opening_sign
 
 
 def test_nonuniform_transport_includes_normal_jacobians_in_motion_gradients():
-    raw, transported, _ = _fields((_quadratic, _quadratic_hessian))
+    raw, transported, _ = _fields(PolynomialMap(quadratic=0.2, cubic=0.05))
     point = np.array([[0.03, 0.12, -0.2]])
     source = raw.sample(point)
     world = transported.sample(point)
@@ -143,6 +141,31 @@ def test_nonuniform_transport_includes_normal_jacobians_in_motion_gradients():
         np.testing.assert_allclose(analytic, numerical, rtol=2e-5, atol=2e-7)
 
 
+def test_nonlinear_vector_and_normal_hessians_match_gradient_differences():
+    _, _, transported = _fields(PolynomialMap(quadratic=0.2, cubic=0.05))
+    points = np.array([[0.03, 0.12, -0.2]])
+    sample = transported.sample_with_hessian(points)
+    for values in (sample.hessians, sample.normal_hessians):
+        np.testing.assert_allclose(values, np.swapaxes(values, -1, -2), atol=1e-12)
+        assert np.isfinite(values).all()
+    step = 1e-5
+    for axis in range(3):
+        offset = np.zeros_like(points)
+        offset[0, axis] = step
+        positive = transported.sample_with_jacobian(points + offset)
+        negative = transported.sample_with_jacobian(points - offset)
+        numerical_vectors = (positive.jacobians - negative.jacobians) / (2 * step)
+        numerical_normals = (positive.normal_jacobians - negative.normal_jacobians) / (
+            2 * step
+        )
+        np.testing.assert_allclose(
+            sample.hessians[..., axis], numerical_vectors, rtol=3e-4, atol=2e-6
+        )
+        np.testing.assert_allclose(
+            sample.normal_hessians[..., axis], numerical_normals, rtol=3e-4, atol=2e-6
+        )
+
+
 def test_transport_preserves_all_junction_pairs_without_caller_region_ids():
     seeds = np.array([[-1.0, 0, 0], [1.0, 0, 0], [0.0, 2.0, 0]])
     partition = VoronoiField3D(seeds)
@@ -152,10 +175,8 @@ def test_transport_preserves_all_junction_pairs_without_caller_region_ids():
         partition,
         np.array([[0.0, 0.0, 0.0], [-1.0, 1.0, 0.0], [0.0, 0.0, 0.0]]),
     )
-    raw = BoundaryVectorField(
-        overlap, rotation.sample_regions, rotation.sample_regions_with_jacobian
-    )
-    field = TransportedBoundaryVectorField(raw, _identity, _identity_hessian)
+    raw = BoundaryVectorField(overlap, rotation)
+    field = TransportedBoundaryVectorField(raw, PolynomialMap())
     point = np.array([[0.0, 0.75, 0.0]])
     raw_sample = raw.sample(point)
     transported_sample = field.sample(point)

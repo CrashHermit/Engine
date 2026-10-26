@@ -4,8 +4,12 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from src.worldgen.field.differential import ScalarSample
-from src.worldgen.field.noise import noise_multiplier, noise_multiplier_with_gradient
+from src.worldgen.field.differential import ScalarHessianSample, ScalarSample
+from src.worldgen.field.noise import (
+    noise_multiplier,
+    noise_multiplier_with_gradient,
+    noise_multiplier_with_hessian,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -50,3 +54,15 @@ class CrustDensityField:
         values = sample.values - 1.0
         values.setflags(write=False)
         return ScalarSample(values, sample.gradients)
+
+    def sample_with_hessian(self, positions: np.ndarray) -> ScalarHessianSample:
+        """Sample relative density anomaly and analytic source XYZ curvature."""
+        sample = noise_multiplier_with_hessian(
+            np.asarray(positions, dtype=np.float64),
+            seed=self.noise_seed,
+            frequency=self.config.noise_frequency,
+            strength=self.config.variation_strength,
+        )
+        return ScalarHessianSample(
+            sample.values - 1.0, sample.gradients, sample.hessians
+        )
