@@ -22,9 +22,9 @@ class ImpactConfig:
 
     count: int = 16
     radius_min_percent: float = 0.8
-    radius_max_percent: float = 3.0
+    radius_max_percent: float = 10.0
     depth_min_percent: float = 0.003
-    depth_max_percent: float = 0.02
+    depth_max_percent: float = 0.10
     rim_height_min_percent: float = 0.0005
     rim_height_max_percent: float = 0.004
     rim_width_fraction: float = 0.25

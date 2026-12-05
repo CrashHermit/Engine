@@ -33,7 +33,11 @@ class WorldField:
     hydrology: HydrologyField
 
     def sample_world(self, positions: np.ndarray) -> WorldSample:
-        """Sample the completed fields without tying them to a mesh or radius."""
+        """Sample nonzero planet-centered positions without a mesh or radius.
+
+        The origin is excluded because the climate's latitude is undefined there.
+        Individual geological fields retain their own Cartesian query domains.
+        """
         world_positions = np.asarray(positions, dtype=np.float64)
         return WorldSample(
             self.geology.sample(world_positions),

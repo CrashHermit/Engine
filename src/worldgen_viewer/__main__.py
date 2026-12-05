@@ -3,11 +3,8 @@
 import argparse
 from dataclasses import replace
 
-import numpy as np
-
 from src.worldgen.config import WorldgenConfig
 from src.worldgen.generate import generate_world
-from src.worldgen.geometry.icosphere import generate_icosphere
 from src.worldgen_viewer.layers import LAYERS
 from src.worldgen_viewer.viewer import render_world
 
@@ -18,14 +15,21 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=config.seed)
     parser.add_argument("--frequency", type=int, default=config.subdivision_frequency)
     parser.add_argument("--field-frequency", type=int, default=80)
-    parser.add_argument("--radius-m", type=float, default=config.planet.radius_m)
+    parser.add_argument(
+        "--orbital-normal",
+        nargs=3,
+        type=float,
+        default=config.planet.orbital_normal,
+        metavar=("X", "Y", "Z"),
+        help="Orbital normal; any nonzero Cartesian direction",
+    )
     parser.add_argument(
         "--rotation-axis",
         nargs=3,
         type=float,
         default=config.planet.rotation_axis,
         metavar=("X", "Y", "Z"),
-        help="Planetary north axis; any nonzero Cartesian direction",
+        help="Planetary spin axis; tilt is measured against the orbital normal",
     )
     parser.add_argument(
         "--wind-speed-m-s",
@@ -34,16 +38,22 @@ def main() -> None:
         help="Wind speed at unit distance from the axis and unit band strength (m/s)",
     )
     parser.add_argument(
-        "--equator-temperature-c",
+        "--precipitation-background",
         type=float,
-        default=config.climate.temperature.equator_temperature_c,
-        help="Latitude temperature baseline at the unit-sphere equator (Celsius)",
+        default=config.climate.precipitation.background,
+        help="Baseline precipitation tendency (dimensionless)",
     )
     parser.add_argument(
-        "--pole-temperature-c",
+        "--precipitation-contrast",
         type=float,
-        default=config.climate.temperature.pole_temperature_c,
-        help="Latitude temperature baseline at the unit-sphere poles (Celsius)",
+        default=config.climate.precipitation.contrast,
+        help="Precipitation tendency response to ascent tendency",
+    )
+    parser.add_argument(
+        "--radius-m",
+        type=float,
+        default=config.planet.radius_m,
+        help="Planet radius in meters",
     )
     parser.add_argument("--layer", choices=LAYERS, default="elevation")
     parser.add_argument("--terrain-relief", action="store_true")
@@ -63,7 +73,7 @@ def main() -> None:
     parser.add_argument(
         "--hex-samples",
         action="store_true",
-        help="Color elevation only at the configured hex centers",
+        help="Color scalar layers using the configured hex samples",
     )
     parser.add_argument("--off-screen", action="store_true")
     parser.add_argument("--screenshot")
@@ -192,16 +202,17 @@ def main() -> None:
             config.planet,
             radius_m=args.radius_m,
             rotation_axis=tuple(args.rotation_axis),
+            orbital_normal=tuple(args.orbital_normal),
         ),
         climate=replace(
             config.climate,
             circulation=replace(
                 config.climate.circulation, base_speed_m_s=args.wind_speed_m_s
             ),
-            temperature=replace(
-                config.climate.temperature,
-                equator_temperature_c=args.equator_temperature_c,
-                pole_temperature_c=args.pole_temperature_c,
+            precipitation=replace(
+                config.climate.precipitation,
+                background=args.precipitation_background,
+                contrast=args.precipitation_contrast,
             ),
         ),
         geology=replace(
@@ -276,29 +287,6 @@ def main() -> None:
     print(f"cells: {len(world.mesh.vertices)}")
     print(f"faces: {len(world.mesh.faces)}")
 
-    elevation_range = None
-    if args.elevation_min is not None or args.elevation_max is not None:
-        vertices, _ = generate_icosphere(args.field_frequency)
-        dense = world.field.sample_world(vertices)
-        values = (
-            np.concatenate(
-                (
-                    world.geology.elevation,
-                    world.geology.coastal_elevation,
-                    dense.geology.elevation,
-                    dense.geology.coastal_elevation,
-                )
-            )
-            * config.planet.radius_m
-        )
-        low = min(float(np.min(values, initial=0.0)), 0.0)
-        high = max(float(np.max(values, initial=0.0)), 0.0)
-        if low == high:
-            low, high = -1e-12, 1e-12
-        elevation_range = (
-            low if args.elevation_min is None else args.elevation_min,
-            high if args.elevation_max is None else args.elevation_max,
-        )
     render_world(
         world,
         layer=args.layer,
@@ -313,7 +301,7 @@ def main() -> None:
         rotation_gif=args.rotation_gif,
         rotation_frames=args.rotation_frames,
         rotation_fps=args.rotation_fps,
-        elevation_range=elevation_range,
+        elevation_range=(args.elevation_min, args.elevation_max),
         rebuild_config=config,
     )
 

@@ -2,11 +2,15 @@
 
 from dataclasses import dataclass
 
-from src.worldgen.hydrology.ocean import OceanField
+from src.worldgen.field.protocols import ScalarField
+from src.worldgen.field.volume import SphericalVolumeField
 
 
 @dataclass(frozen=True, slots=True)
 class HydrologyField:
-    """Configured hydrological processes; querying remains explicit."""
+    """Separate reference geometry from independently composable water influence."""
 
-    ocean: OceanField
+    sea_level: SphericalVolumeField
+    water: ScalarField
+    coastal_margin: ScalarField
+    ocean_influence: ScalarField

@@ -44,7 +44,9 @@ def _world():
     )
     return WorldField(
         geology,
-        generate_climate_field(config.climate, config.planet.rotation_axis),
+        generate_climate_field(
+            config.climate, config.planet.rotation_axis, config.planet.orbital_normal
+        ),
         generate_hydrology_field(config.hydrology),
     )
 

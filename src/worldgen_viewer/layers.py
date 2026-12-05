@@ -9,36 +9,51 @@ from src.worldgen.field.differential import ScalarSample
 from src.worldgen.geometry.height import radial_surface_slope
 from src.worldgen.world import WorldSample
 
-LAYERS = (
-    "plates",
-    "crust",
-    "crust-regions",
-    "continental-weight",
-    "subduction-preference-strength",
-    "max-plate-weight",
-    "region-overlap",
-    "convergence",
-    "divergence",
-    "shear",
-    "coastal-elevation",
-    "convergent-relief",
-    "divergent-relief",
-    "tectonic-relief",
-    "transform-relief",
-    "volcanic-relief",
-    "volcanic-strength",
-    "shear-relief",
-    "impact-relief",
-    "terrain-variation",
-    "elevation",
-    "slope",
-    "axial-coordinate",
-    "circulation-strength",
-    "wind-speed",
-    "wind-vectors",
-    "temperature",
-    "wetness",
+LAYER_MENUS = (
+    (
+        "Geography",
+        ("elevation", "coastal-elevation", "terrain-variation", "impact-relief"),
+    ),
+    (
+        "Tectonic relief",
+        (
+            "tectonic-relief",
+            "convergent-relief",
+            "divergent-relief",
+            "transform-relief",
+            "shear-relief",
+        ),
+    ),
+    ("Motion", ("convergence", "divergence", "shear")),
+    (
+        "Partitions and material",
+        (
+            "plates",
+            "crust",
+            "crust-regions",
+            "continental-weight",
+            "subduction-preference-strength",
+            "max-plate-weight",
+            "region-overlap",
+        ),
+    ),
+    ("Volcanism", ("volcanic-relief", "volcanic-strength")),
+    ("Geometry", ("slope",)),
+    (
+        "Climate",
+        (
+            "solar-exposure",
+            "precipitation-tendency",
+            "ascent-tendency",
+            "axial-coordinate",
+            "circulation-strength",
+            "wind-speed",
+            "wind-vectors",
+        ),
+    ),
 )
+
+LAYERS = tuple(name for _, names in LAYER_MENUS for name in names)
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,10 +75,12 @@ def layer_title(layer: str) -> str:
         return "Prevailing wind speed (m/s)"
     if layer == "wind-vectors":
         return "Prevailing wind (arrows; west/east bands)"
-    if layer == "temperature":
-        return "Latitude temperature baseline (°C)"
-    if layer == "wetness":
-        return "Latitude wetness (0 dry, 1 wet)"
+    if layer == "solar-exposure":
+        return "Annual-average solar exposure (relative global mean)"
+    if layer == "precipitation-tendency":
+        return "Precipitation tendency (0 dry, 1 wet)"
+    if layer == "ascent-tendency":
+        return "Ascent tendency (rising positive; dimensionless)"
     if layer in ("coastal-elevation", "elevation"):
         return "Elevation (m; sea level 0)"
     if layer in (
@@ -71,6 +88,7 @@ def layer_title(layer: str) -> str:
         "divergent-relief",
         "tectonic-relief",
         "transform-relief",
+        "shear-relief",
         "volcanic-relief",
         "impact-relief",
         "terrain-variation",
@@ -182,11 +200,26 @@ def layer_style(
     elevation_gradient: ScalarSample | None = None,
 ) -> LayerStyle:
     geology = sample.geology
-    if layer == "temperature":
-        return LayerStyle(sample.climate.temperature_c, "coolwarm", layer_title(layer))
-    if layer == "wetness":
+    if layer == "solar-exposure":
         return LayerStyle(
-            sample.climate.wetness, "BrBG", layer_title(layer), (0.0, 1.0)
+            sample.climate.solar_exposure,
+            "viridis",
+            layer_title(layer),
+            (0.375, 1.3125),
+        )
+    if layer == "precipitation-tendency":
+        return LayerStyle(
+            sample.climate.precipitation_tendency,
+            "BrBG",
+            layer_title(layer),
+            (0.0, 1.0),
+        )
+    if layer == "ascent-tendency":
+        return LayerStyle(
+            sample.climate.circulation.ascent_tendency,
+            "coolwarm",
+            layer_title(layer),
+            (-1.0, 1.0),
         )
     if layer == "axial-coordinate":
         return LayerStyle(

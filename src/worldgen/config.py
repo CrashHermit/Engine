@@ -13,12 +13,13 @@ from src.worldgen.hydrology.config import HydrologyConfig
 class PlanetConfig:
     radius_m: float = 6_371_000.0
     rotation_axis: tuple[float, float, float] = (0.0, 0.0, 1.0)
+    orbital_normal: tuple[float, float, float] = (0.0, 0.0, 1.0)
 
 
 @dataclass(frozen=True, slots=True)
 class WorldgenConfig:
     seed: int = 123
-    subdivision_frequency: int = 40
+    subdivision_frequency: int = 200
     geology: GeologyConfig = field(default_factory=GeologyConfig)
     planet: PlanetConfig = field(default_factory=PlanetConfig)
     climate: ClimateConfig = field(default_factory=ClimateConfig)

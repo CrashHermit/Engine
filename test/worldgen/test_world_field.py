@@ -11,7 +11,7 @@ def _positions() -> np.ndarray:
     random = np.random.default_rng(90210)
     return np.vstack(
         (
-            np.array([[0.0, 0.0, 0.0], [1.7, -0.2, 0.3], [-0.4, 0.8, 1.2]]),
+            np.array([[0.0, 0.0, 0.25], [1.7, -0.2, 0.3], [-0.4, 0.8, 1.2]]),
             random.uniform(-1.5, 1.5, size=(257, 3)),
         )
     )
@@ -103,6 +103,14 @@ def test_world_queries_are_order_split_empty_and_immutable():
             value = getattr(result, name)
             np.testing.assert_array_equal(value[order], getattr(reordered_result, name))
             assert not value.flags.writeable
+    np.testing.assert_array_equal(
+        whole.climate.solar_exposure[order], reordered.climate.solar_exposure
+    )
+    np.testing.assert_array_equal(
+        whole.climate.precipitation_tendency[order],
+        reordered.climate.precipitation_tendency,
+    )
+    assert not whole.climate.precipitation_tendency.flags.writeable
     for name in whole.geology.__dataclass_fields__:
         value = getattr(whole.geology, name)
         np.testing.assert_array_equal(
@@ -116,11 +124,24 @@ def test_world_queries_are_order_split_empty_and_immutable():
         assert empty_values.dtype == value.dtype
         assert not empty_values.flags.writeable
     np.testing.assert_array_equal(
-        np.concatenate((split.climate.temperature_c, remainder.climate.temperature_c)),
-        whole.climate.temperature_c,
+        np.concatenate(
+            (split.climate.solar_exposure, remainder.climate.solar_exposure)
+        ),
+        whole.climate.solar_exposure,
     )
-    assert empty.climate.temperature_c.shape == (0,)
-    assert not empty.climate.temperature_c.flags.writeable
+    assert empty.climate.solar_exposure.shape == (0,)
+    assert not empty.climate.solar_exposure.flags.writeable
+    np.testing.assert_array_equal(
+        np.concatenate(
+            (
+                split.climate.precipitation_tendency,
+                remainder.climate.precipitation_tendency,
+            )
+        ),
+        whole.climate.precipitation_tendency,
+    )
+    assert empty.climate.precipitation_tendency.shape == (0,)
+    assert not empty.climate.precipitation_tendency.flags.writeable
 
 
 def test_seeded_world_field_is_reproducible_and_does_not_use_global_rng():
@@ -153,27 +174,6 @@ def test_seeded_world_field_is_reproducible_and_does_not_use_global_rng():
     )
 
 
-def test_climate_settings_do_not_change_geology_or_elevation():
-    config = WorldgenConfig(seed=2026)
-    points = _positions()
-    original = generate_world_field(config).sample_world(points)
-    changed_config = replace(
-        config,
-        climate=replace(
-            config.climate,
-            temperature=replace(
-                config.climate.temperature,
-                equator_temperature_c=40.0,
-                pole_temperature_c=0.0,
-            ),
-        ),
-    )
-    changed = generate_world_field(changed_config).sample_world(points)
-    _assert_arrays_equal(original.geology, changed.geology)
-    _assert_arrays_equal(original.climate.circulation, changed.climate.circulation)
-    assert np.any(original.climate.temperature_c != changed.climate.temperature_c)
-
-
 def test_planet_rotation_and_wind_settings_do_not_change_geology_or_elevation():
     config = WorldgenConfig(seed=2026)
     points = _positions()
@@ -201,40 +201,71 @@ def test_planet_rotation_and_wind_settings_do_not_change_geology_or_elevation():
         original.climate.circulation.wind_vectors_m_s
         != changed.climate.circulation.wind_vectors_m_s
     )
-    assert np.any(original.climate.temperature_c != changed.climate.temperature_c)
+    assert np.any(original.climate.solar_exposure != changed.climate.solar_exposure)
 
 
-def test_temperature_settings_are_independent_of_geology_and_circulation():
+def test_orbital_normal_changes_only_solar_exposure():
     config = WorldgenConfig(seed=2026)
-    points = np.array(
-        [
-            [1.0, 0.0, 0.0],
-            [0.0, 0.0, 1.0],
-            [0.0, 0.0, -1.0],
-            [0.0, 0.0, 0.5],
-            [0.0, 0.0, 0.0],
-        ]
-    )
+    points = _positions()[1:]
     original = generate_world_field(config).sample_world(points)
-    changed = generate_world_field(
+    altered = generate_world_field(
+        replace(config, planet=replace(config.planet, orbital_normal=(1.0, 0.0, 0.0)))
+    ).sample_world(points)
+    _assert_arrays_equal(original.geology, altered.geology)
+    np.testing.assert_array_equal(
+        original.climate.circulation.wind_vectors_m_s,
+        altered.climate.circulation.wind_vectors_m_s,
+    )
+    np.testing.assert_array_equal(
+        original.climate.precipitation_tendency,
+        altered.climate.precipitation_tendency,
+    )
+    assert np.any(original.climate.solar_exposure != altered.climate.solar_exposure)
+
+
+def test_precipitation_configuration_does_not_change_geology():
+    config = WorldgenConfig(seed=2026)
+    points = _positions()[1:]
+    original = generate_world_field(config).sample_world(points)
+    altered_config = replace(
+        config,
+        climate=replace(
+            config.climate,
+            precipitation=replace(
+                config.climate.precipitation,
+                background=0.55,
+                contrast=0.25,
+            ),
+        ),
+    )
+    altered = generate_world_field(altered_config).sample_world(points)
+    _assert_arrays_equal(original.geology, altered.geology)
+    np.testing.assert_array_equal(
+        original.climate.circulation.ascent_tendency,
+        altered.climate.circulation.ascent_tendency,
+    )
+    np.testing.assert_array_equal(
+        original.climate.solar_exposure, altered.climate.solar_exposure
+    )
+    assert np.any(
+        original.climate.precipitation_tendency
+        != altered.climate.precipitation_tendency
+    )
+
+
+def test_planet_radius_does_not_change_dimensionless_solar_exposure():
+    config = WorldgenConfig(seed=2026)
+    points = _positions()[1:]
+    original = generate_world_field(config).sample_world(points)
+    altered = generate_world_field(
         replace(
             config,
-            climate=replace(
-                config.climate,
-                temperature=replace(
-                    config.climate.temperature,
-                    equator_temperature_c=40.0,
-                    pole_temperature_c=0.0,
-                ),
-            ),
+            planet=replace(config.planet, radius_m=2.0 * config.planet.radius_m),
         )
     ).sample_world(points)
     np.testing.assert_array_equal(
-        original.climate.temperature_c, [30, -20, -20, 17.5, 30]
+        original.climate.solar_exposure, altered.climate.solar_exposure
     )
-    np.testing.assert_array_equal(changed.climate.temperature_c, [40, 0, 0, 30, 40])
-    _assert_arrays_equal(original.geology, changed.geology)
-    _assert_arrays_equal(original.climate.circulation, changed.climate.circulation)
 
 
 def test_elevation_gradient_queries_partition_independently_and_handle_empty_positions():

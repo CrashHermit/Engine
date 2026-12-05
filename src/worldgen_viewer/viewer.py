@@ -22,7 +22,7 @@ class WorldgenViewer:
         terrain_relief: bool = False,
         vertical_exaggeration: float = 1.0,
         sea_level: bool = False,
-        elevation_range: tuple[float, float] | None = None,
+        elevation_range: tuple[float | None, float | None] | None = None,
         hex_edges: bool = True,
         continuous_field: bool = True,
         plotter: pv.BasePlotter | None = None,
@@ -36,18 +36,27 @@ class WorldgenViewer:
         self.terrain_relief = terrain_relief or sea_level
         self.vertical_exaggeration = vertical_exaggeration
         self.sea_level = sea_level
-        self.elevation_range = elevation_range
-        self._fixed_elevation_range = elevation_range
         self.hex_edges = hex_edges
         self.continuous_field = continuous_field
         vertices, faces = generate_icosphere(field_frequency)
         self._dense_directions = vertices
         self._dense_faces = faces
         self._dense_sample: WorldSample = world.field.sample_world(vertices)
-        self.elevation_range = elevation_range or common_elevation_range(
-            WorldSample(world.geology, world.climate),
-            radius_m=world.radius_m,
-            other_sample=self._dense_sample,
+        low, high = (None, None) if elevation_range is None else elevation_range
+        if low is None or high is None:
+            auto_low, auto_high = common_elevation_range(
+                WorldSample(world.geology, world.climate),
+                radius_m=world.radius_m,
+                other_sample=self._dense_sample,
+            )
+            self.elevation_range = (
+                auto_low if low is None else low,
+                auto_high if high is None else high,
+            )
+        else:
+            self.elevation_range = (low, high)
+        self._fixed_elevation_range = (
+            self.elevation_range if low is not None or high is not None else None
         )
         self.polydata = self._hex_polydata()
         self.dense_polydata = self._dense_polydata()
@@ -308,7 +317,7 @@ def render_world(
     terrain_relief: bool = False,
     vertical_exaggeration: float = 1.0,
     sea_level: bool = False,
-    elevation_range: tuple[float, float] | None = None,
+    elevation_range: tuple[float | None, float | None] | None = None,
     hex_edges: bool = True,
     field_frequency: int = 80,
     continuous_field: bool = True,

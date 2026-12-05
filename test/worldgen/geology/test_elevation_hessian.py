@@ -3,7 +3,7 @@ from src.worldgen.geometry.differential import (
     pullback_covectors,
     pullback_scalar_hessians,
 )
-from src.worldgen.geology.field import _sample_source_components_with_hessian
+from src.worldgen.geology.elevation import _sample_source_components_with_hessian
 from src.worldgen.geology.inputs import _prepare_inputs, _prepare_inputs_with_hessian
 
 

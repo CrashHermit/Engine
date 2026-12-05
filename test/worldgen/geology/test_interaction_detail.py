@@ -138,7 +138,7 @@ def test_response_smoothing_changes_only_fault_relief():
         )
     )
     points = np.random.default_rng(73).uniform(-1.2, 1.2, (1307, 3))
-    from src.worldgen.geology.field import _pair_reliefs
+    from src.worldgen.geology.elevation import _pair_reliefs
     from src.worldgen.geology.inputs import _prepare_inputs
 
     source_positions = baseline.geology.warp.sample(points)

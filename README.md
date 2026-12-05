@@ -4,7 +4,7 @@ The world is defined by continuous fields in Cartesian 3D. The globe and hex mes
 
 ## Generation model
 
-`generate_world_field(config)` builds mesh- and planet-radius-independent world fields. `WorldField.sample_world(points)` accepts arbitrary `N × 3` coordinates and returns a `WorldSample` containing flat geology and independent climate results. `generate_world(config)` creates an icosphere and samples geology and climate at its vertices. Geometry measurements such as radial slope and normals are optional analytic operations; no surface result is generated or stored. Each field query is deterministic, batch-independent, and does not mutate NumPy's global random state.
+`generate_world_field(config)` builds mesh- and planet-radius-independent fields. `WorldField.sample_world(points)` returns geology and climate results for nonzero Cartesian XYZ positions; latitude is undefined at the origin. `generate_world(config)` samples those fields on an icosphere. Queries are deterministic, batch-independent, and do not mutate NumPy's global random state.
 
 The common coordinate frame is the centered Cartesian cube `[-1, 1]³`. The planet is a sampling surface in that volume. The shared shear warp maps world queries into source coordinates for region ownership, profile distances, and source noise. Before resolving geological interactions, velocities, boundary normals, and polarity-preference vectors are transported into the world frame:
 
@@ -57,9 +57,6 @@ components = field.geology.elevation.sample_components_with_hessian(points)
 meters = field.sample_elevation_meters_with_hessian(points, radius_m=6_371_000.0)
 ```
 
-`geometry/vector.py` owns regularized vector normalization and its input-vector Jacobian. Zonal wind composes that operation with rotational velocity and the circulation coefficient; climate retains its direction, speed, and calm-region policy. The refactor preserves scalar worlds, with only floating-point-scale changes in analytical derivatives and derived slope measurements.
-
-
 ### Stages
 
 1. Generate independent Cartesian seed clouds for the tectonic and crust partitions. The crust partition labels its seeds continental or oceanic; it is independent of the tectonic partition.
@@ -70,7 +67,7 @@ meters = field.sample_elevation_meters_with_hessian(points, radius_m=6_371_000.0
 6. Add world-space volcanic rods, meteor impacts, and finally general terrain variation. Volcanic placement uses independent hotspot suitability and warped tectonic suitability, but the resulting mound shapes are never warped. The complete elevation is continuous; mesh vertices only sample it.
 There is no derived surface stage. Optional geometry operations (for example radial slope and normals) consume analytic meter-valued elevation samples only when requested. They do not infer land/water categories or calculate local relief or roughness.
 
-The engine produces a static procedural snapshot; plate rotation is a kinematic input, not a time simulation. The current continuous pipeline includes prevailing zonal circulation, latitude-temperature and wetness baselines, and a potential ocean-volume field, but not eruption/activity states, physical precipitation, connected water filling, or erosion.
+The engine produces a static procedural snapshot; plate rotation is a kinematic input, not a time simulation. The current continuous pipeline includes prevailing zonal circulation, a fixed Earthlike ascent/precipitation belt pattern, tilt-aware annual-average solar exposure, and a potential ocean-volume field, but not eruption/activity states, physical precipitation, connected water filling, or erosion.
 
 ### Planetary axis and prevailing circulation
 
@@ -118,78 +115,121 @@ uv run --extra viewer python -m src.worldgen_viewer --frequency 20 --field-frequ
 
 Use **Layers → Climate** to switch between circulation direction, wind vectors, wind speed, and axial coordinate. Blue bands are westward; red bands are eastward. Arrows are display-decimated only. `--rotation-axis 0 1 1` tilts the entire circulation pattern; `--wind-speed-m-s 20` changes its reference speed without altering geology or elevation.
 
-### Latitude temperature baseline
+### Tilt-aware annual-average solar exposure
 
-`climate/temperature.py` owns `LatitudeTemperatureField`. It reuses the planetary axial coordinate $s=\mathbf a\cdot\mathbf p$ without depending on wind strength:
+`climate/solar_exposure.py` owns `SolarExposureField`, a dimensionless approximation
+to annual-average exposure relative to the global mean. It uses the radial axial
+coordinate $\mu=(\mathbf a\cdot\mathbf p)/\lVert\mathbf p\rVert$ and the tilt
+$\theta=\text{arccos}(\mathbf a\cdot\hat{\mathbf n})$, where $\mathbf a$ is the normalized
+spin axis and $\hat{\mathbf n}$ is the normalized orbital normal:
 
 $$
-T(\mathbf p)=T_{\text{equator}}-\Delta T\,s^2,
-\qquad
-\Delta T=T_{\text{equator}}-T_{\text{pole}},
-\qquad
-\nabla T(\mathbf p)=-2\Delta T\,s\,\mathbf a.
+P_2(x)=\frac{3x^2-1}{2},\qquad
+Q(\mathbf p)=1-\frac{5}{8}P_2(\text{cos}\theta)P_2(\mu).
 $$
 
-`config.climate.temperature` owns `equator_temperature_c=30` and `pole_temperature_c=-20`. These are configurable procedural Celsius baselines, not a physical heat-balance simulation. The quadratic is equivalent to cosine-squared latitude on the unit sphere: both hemispheres match, the equator has a smooth maximum, and the poles reach the configured polar value. It remains polynomial throughout Cartesian space, with no position normalization, clamping, geological warp, or equatorial seam. Beyond unit axial distance its values extrapolate past the polar temperature rather than staying bounded.
+The coefficient $P_2(\text{cos}\theta)$ is computed once. Radial normalization
+makes the field invariant under positive rescaling of position. The implementation
+provides analytic gradients and Hessians away from the origin; the origin is
+excluded because latitude is undefined there. No clamping is applied. At zero
+tilt, equatorial and polar values are $1.3125$ and $0.375$ respectively; at
+90-degree tilt, equatorial and polar values are $0.84375$ and $1.3125$. Values
+are normalized to a global mean of one, but are not bounded to $[0,1]$ and are
+neither irradiance nor temperature.
 
-`WorldField.climate.temperature.sample(points)` returns temperatures in Celsius; `.sample_with_gradient(points)` returns a `ScalarSample` whose Cartesian gradients are Celsius per unit coordinate. `climate/field.py` composes temperature and wetness with circulation and shares each batch's axial values. `WorldSample.climate` and `GeneratedWorld.climate` expose the independently named `temperature_c`, `wetness`, and `circulation` results. The former top-level `.circulation` fields have been replaced by `.climate.circulation`.
-
-No elevation cooling, ocean-temperature response, seasons, or regional temperature noise is included yet. Temperature does not modify geology, elevation, or circulation, and its Celsius values do not scale with planet radius.
-
-```bash
-uv run --extra viewer python -m src.worldgen_viewer --frequency 20 --field-frequency 100 \
-  --layer temperature --no-hex-edges
-```
-
-**Layers → Climate → Temperature** shows the baseline. `--equator-temperature-c 35 --pole-temperature-c -25` changes its endpoints; `--rotation-axis 0 1 1` tilts the shared circulation, temperature, and wetness axis.
-
-### Latitude wetness baseline
-
-`climate/wetness.py` owns `WetnessConfig` and `LatitudeWetnessField`. Wetness is
-a dimensionless procedural climate indicator from zero (dry) to one (wet),
-not atmospheric humidity, soil water, or measured precipitation. It shares the
-planetary axis with circulation and temperature but does not derive its values
-from wind speed, temperature, crust type, or water availability.
-
-`config.climate.wetness` controls these profile landmarks:
-
-| Setting | Default |
-|---|---:|
-| `equator_wetness` | 0.9 |
-| `subtropical_wetness` | 0.15 |
-| `midlatitude_wetness` | 0.7 |
-| `pole_wetness` | 0.1 |
-| `subtropical_latitude_degrees` | 30 |
-| `midlatitude_latitude_degrees` | 60 |
-
-The field smoothly interpolates the four configured levels using the shared
-C2 quintic transition in squared axial coordinate $q=(\mathbf a\cdot\mathbf p)^2$.
-Its knots are $0$, $\text{sin}^2(\phi_{\text{subtropical}})$,
-$\text{sin}^2(\phi_{\text{midlatitude}})$, and $1$. Values, first derivatives,
-and second derivatives are continuous at the equator and all joins.
-For valid levels in $[0,1]$ and ordered interior latitudes between 0 and 90
-degrees, the profile stays bounded without final-value clipping. Beyond unit
-axial distance it holds the polar level with zero gradient.
-
-Queries remain volumetric: positions are not normalized, projected onto the
-sphere, or passed through the geological warp. `.climate.wetness.sample(points)`
-returns read-only values; `.sample_with_gradient(points)` returns a
-`ScalarSample` with analytic Cartesian gradients. `.sample_from_axis(values)`
-supports the shared-axis climate composition. Wetness does not alter existing
-temperature, winds, geology, elevation, random streams, or radius scaling.
-Regional noise, ocean supply, rain shadows, and erosion are not included.
+This quadrupole profile approximates daily and annual averaging for a circular
+orbit; it is not a physical orbit integral. Higher-order latitude structure is
+omitted, so zero tilt does not produce exactly zero polar exposure. It has no
+fixed sun direction, orbital phase, day/night cycle, or time/season
+simulation. `PlanetConfig.rotation_axis` and `PlanetConfig.orbital_normal` are
+independent inputs: the defaults `(0, 0, 1)` are aligned (zero tilt), while
+changing only spin changes tilt relative to the unchanged orbit normal. It has
+no Celsius response and does not affect circulation, ascent, precipitation, geology, or elevation.
+`WorldSample.climate` and `GeneratedWorld.climate` expose readonly
+`solar_exposure`, `precipitation_tendency`, and `circulation` results.
 
 ```bash
+# Default: aligned spin and orbit (zero tilt)
 uv run --extra viewer python -m src.worldgen_viewer --frequency 20 --field-frequency 100 \
-  --layer wetness --rotation-axis 0 1 1 --no-hex-edges
+  --layer solar-exposure --no-hex-edges
+
+# Earthlike axial tilt against the default orbital normal
+uv run --extra viewer python -m src.worldgen_viewer --frequency 20 --field-frequency 100 \
+  --layer solar-exposure --rotation-axis 0 0.3977885074 0.9174771405 --no-hex-edges
 ```
 
-Select **Layers → Climate → Wetness** in the viewer. Brown indicates dry areas,
-green indicates wet areas, with a fixed zero-to-one legend. Both continuous
-and hex sampling modes use the same climate field.
+Select **Layers → Climate → Solar Exposure**. The viewer uses a stable color
+range of `(0.375, 1.3125)` across tilts so comparisons use a common scale.
+Both continuous and hex sampling modes query the same radially invariant field.
 
+### Ascent and precipitation-tendency baseline
 
+`climate/ascent.py` provides `AscentField`, a procedural proxy for broad
+atmospheric ascent and descent over an Earthlike ocean planet. For sine latitude
+$\mu=(\mathbf a\cdot\mathbf p)/\lVert\mathbf p\rVert$, its signed dimensionless
+tendency is
 
+$$
+A(\mu)=1-18\mu^2+48\mu^4-32\mu^6.
+$$
+
+Positive values indicate rising tendency and negative values indicate sinking
+tendency. The sequence at latitudes $0^\circ,30^\circ,60^\circ,90^\circ$ is
+$1,-1,1,-1$, with zeros at $15^\circ,45^\circ,75^\circ$. The polynomial is
+even in latitude and bounded by $[-1,1]$. This is a prescribed broad belt
+pattern, not physical vertical velocity. It is radially invariant, so scaling
+any non-origin position by a positive radius leaves the result unchanged.
+Latitude is undefined at the origin, which is excluded.
+
+Ascent exposes `sample()`, `sample_with_gradient()`, and
+`sample_with_hessian()` with analytic Cartesian derivatives away from the
+origin, and `sample_from_latitude(mu)` for direct composition. Its signed
+dimensionless ascent tendency is distinct from vertical speed in physical units.
+
+`climate/precipitation.py` provides a broad precipitation-tendency response,
+not measured rainfall or actual surface wetness:
+
+$$
+P(\mathbf p)=b+cA(\mathbf p),
+$$
+
+where `config.climate.precipitation` has `background=0.5` and `contrast=0.4`.
+Thus default values are $0.9$ in rising belts, $0.1$ in sinking belts, and
+$0.5$ where ascent tendency is zero. The bounded default settings keep $P$ in
+$[0,1]$ without clipping. `--precipitation-background` and
+`--precipitation-contrast` configure these values; they compose into
+`config.climate.precipitation`. The precipitation field accepts any analytic
+scalar ascent input and exposes `sample()`, `sample_with_gradient()`,
+`sample_with_hessian()`, and `sample_from_ascent(values)` for sharing sampled
+ascent arrays. Samples are readonly float64 arrays.
+
+The circulation result exposes `ascent_tendency` alongside the existing axial
+coordinate, band strength, and wind vectors. Grouped climate sampling shares
+that array with precipitation sampling. Precipitation responds to ascent, not wind
+speed, solar exposure, or water supply. Changing only `orbital_normal` updates
+solar exposure without altering circulation or precipitation. Changing
+`rotation_axis` reorients all three, but does not adapt the prescribed circulation
+belts to the new axial tilt. This remains an Earthlike circulation approximation.
+There is no moisture transport, rain shadow, or measured rainfall, and precipitation
+tendency does not describe actual surface wetness.
+
+```bash
+# Display default precipitation tendency (brown dry, green wet).
+uv run --extra viewer python -m src.worldgen_viewer --frequency 20 --field-frequency 100 \
+  --layer precipitation-tendency --no-hex-edges
+
+# Display signed ascent tendency, positive for rising and negative for sinking.
+uv run --extra viewer python -m src.worldgen_viewer --frequency 20 --field-frequency 100 \
+  --layer ascent-tendency --no-hex-edges
+
+# Increase the precipitation baseline while retaining the same belt pattern.
+uv run --extra viewer python -m src.worldgen_viewer --frequency 20 --field-frequency 100 \
+  --layer precipitation-tendency --precipitation-background 0.55 \
+  --precipitation-contrast 0.35 --no-hex-edges
+```
+
+Select **Layers → Climate → Precipitation Tendency** or **Ascent Tendency**.
+Both continuous and hex sampling modes query the same radially invariant fields.
 
 ### Tectonic motion-to-relief response
 
@@ -225,7 +265,7 @@ The source profile algebra uses piecewise closed-form functions with continuous 
 
 - Collision crests and distributed ridge-detail peaks flatten smoothly at their centers; continental rift shoulders also have a zero center slope.
 - Shear uses a zero-preserving regularized norm. Oblique transform and pure-shear response denominators use a smooth normal magnitude, so zero relative motion is nonsingular. At small motions this intentionally replaces the former exact shear partition and scale homogeneity with smooth responses. `GeologyConfig.fault.motion_smoothing_width` owns the positive response-smoothing scale and passes it through independent and combined relief paths.
-- `utilities/curves.py` owns the clamped quintic transition $\text{S}(t)=6t^5-15t^4+10t^3$ on $[0,1]$, with constant zero and one outside. `smoothstep` / `smoothstep_scalar` and their first- and second-derivative helpers share this C2 contract. Saturating the transition coordinate defines its support; it is not input validation. Regional membership, material/polarity blends, relief profiles, rod axial gates, and latitude wetness use this law rather than independent polynomial copies.
+- `utilities/curves.py` owns the clamped quintic transition $S(t)=6t^5-15t^4+10t^3$ on $[0,1]$, with constant zero and one outside. `smoothstep` / `smoothstep_scalar` and their first- and second-derivative helpers share this C2 contract. Saturating the transition coordinate defines its support; it is not input validation. Regional membership, material/polarity blends, relief profiles, and rod axial gates use this law rather than independent polynomial copies.
 - Compact supports are retained. Smoothstep transitions, rod axial gates, and the default cubic rod radial falloff have zero first and second derivatives at their support joins. `rod_relief` and `RodScalarField` default to `profile_power=3.0`; custom radial powers greater than two retain C2 joins. The center height and footprint radius are unchanged, but the cubic profile concentrates relief toward the center.
 - Volcanic rod strengths use a C2 quartic upper cap instead of hard clipping. Hotspot and tectonic rod contributions are added before the combined output is capped exactly once; placement suitability is not multiplied into queried mound shapes. The independent intraplate diagnostic caps its own output and is not fed back into this composition. `VolcanismConfig.saturation_half_width` defaults to `0.05`: the cap leaves inputs through `0.95` unchanged and reaches the exact ceiling of one at `1.05`. Its first and second derivatives match the identity and constant branches at both joins. `utilities/curves.py` owns the cap, `smooth_upper_bound_derivative`, and `smooth_upper_bound_second_derivative`. The amplitude knee is dimensionless, independent of spatial widths and planet radius.
 
@@ -261,7 +301,7 @@ Configuration is separated from results:
 - `--opening-smoothing-width` sets the positive SciPy smooth-extrema transition for convergence/divergence. The default `0.01` creates a narrow neutral blend; the former width-zero hard split has been removed. `GeologyConfig.boundary_motion.shear_smoothing` independently controls tangent-magnitude regularization in motion units.
 - `config.geology.fault.motion_smoothing_width` controls transform/shear response regularization in motion units, defaulting to `0.01`. It is independent of the geological tangent-magnitude smoothing above. Collision/subduction and rift/ridge profiles are owned by convergence and divergence settings respectively.
 `PlanetConfig.radius_m` sets the output scale. Elevation heights are configured as percentages of radius; source-space profile widths use unit-radius fractions or percentages as named by their configuration field.
-- The CLI builds one `WorldgenConfig`, derives generation defaults from it, and applies overrides with `replace()` so nested noise and unrelated settings are retained. The default `--frequency` is therefore `40`, matching the central configuration rather than the former CLI-only value `20`. Display-only settings such as `--field-frequency` remain viewer choices.
+- The CLI takes its generation defaults from `WorldgenConfig`. `--frequency` controls the generated mesh; `--field-frequency` controls the display mesh.
 
 Example arbitrary-point query:
 
@@ -283,7 +323,7 @@ elevation_m = height.values
 gradient_xyz = height.gradients  # meters per unit Cartesian coordinate
 divergence = field.geology.divergence.sample_with_gradient(points)
 erodibility = field.geology.erodibility.sample_with_gradient(points)
-wetness = field.climate.wetness.sample_with_gradient(points)
+precipitation = field.climate.precipitation.sample_with_hessian(points)
 coordinates = field.geology.warp.sample_with_jacobian(points)
 original_points = field.geology.warp.inverse(coordinates.values)
 region_velocities = field.geology.region_velocity.sample(points)
@@ -311,28 +351,37 @@ It composes with existing scalar-field tools without a mesh or numerical probing
 Hydrology uses it as an unwarped sea-level volume. It does not establish exposed
 water, ocean connectivity, or lake extent.
 
-### Potential ocean volume
+### Sea-level reference and water
 
-`hydrology/ocean.py` owns `OceanConfig` and `OceanField`. The hydrology config
-aggregates the process under `config.hydrology.ocean`. The water fills the
-spherical sea-level volume everywhere, without any continental/oceanic-crust
-mask. It never samples elevation, subtracts ground, or searches for connectivity.
-The filled volume is unwarped world-space geometry. Later exclusions can be
-composed separately without changing its sea-level reference.
+`hydrology/sea_level.py` owns `SeaLevelConfig` and construction of the reference
+volume. Its settings live at `config.hydrology.sea_level`. Hydrology exposes
+`sea_level` as reference geometry and `water` as the independently composable
+water result. Initially both share the same immutable spherical field: the full
+sea-level volume is filled without a continental/oceanic-crust mask.
+No elevation queries, ground subtraction or connectivity searches are performed.
+
+`world.hydrology.coastal_margin` and `ocean_influence` sample the existing warped
+continental weight on the unit sphere in the query's direction. The signed
+margin is positive on the marine side of `config.geology.coastal.coastline_weight`.
+Ocean influence rises from zero to one over `config.hydrology.ocean_transition_width`
+in continental-weight units. Both fields are independent of radius for nonzero
+XYZ queries and do not sample terrain height. Neither changes the water volume yet.
+Later water exclusions can be composed without changing the reference.
 
 ```python
 world = generate_world_field(WorldgenConfig(seed=2026))
-ocean = world.hydrology.ocean
-influence = ocean.sample(points)
-derivatives = ocean.sample_with_hessian(points)
-sea_level = ocean.sea_level.sample(points)
+reference = world.hydrology.sea_level.sample(points)
+water = world.hydrology.water.sample(points)
+derivatives = world.hydrology.water.sample_with_hessian(points)
 ```
 
-`sea_level_height_percent` defaults to zero and `transition_width_percent` to
+`height_percent` defaults to zero and `transition_width_percent` to
 2 percent of planet radius. Construction uses normalized radius one plus the
 configured height fraction; changing physical planet radius scales these lengths
 in meters without changing normalized geography. Influence is 0.5 at the sea-level
-surface. Values, gradients and Hessians are independently queryable and readonly.
+surface. The reference is a 0–1 volume influence, not signed distance, elevation,
+or proof of water presence. Values, gradients and Hessians are independently
+queryable and readonly for both fields.
 
 This is potential volume, including portions inside solid terrain, not actual
 exposed water or depth. It includes the space over continental shelves, bays and
@@ -340,7 +389,7 @@ inland depressions alike; no basin exclusion is performed yet. Hydrology remains
 demand-driven through `world.hydrology`; `WorldSample` and `GeneratedWorld` retain
 geology/climate snapshots without eagerly sampling or storing this volume.
 The viewer's water toggle is still only a sea-level reference and does not render
-the ocean field.
+the composed water field or use its configured reference height.
 
 ### Material erodibility
 
@@ -356,8 +405,8 @@ to keep this range within $[0,1]$. Zero variation produces constant material
 erodibility and zero gradients.
 
 `field.geology.erodibility` is an independently sampleable world-coordinate
-view over its source process and shared warp. It exposes `sample` and
-`sample_with_gradient`, accepts arbitrary volumetric positions, and returns
+view over its source process and shared warp. It supports values, gradients,
+and Hessians at arbitrary volumetric positions and returns
 read-only arrays. Its independent random stream preserves existing geography
 and volcanic placement.
 

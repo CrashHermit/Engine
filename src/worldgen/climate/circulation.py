@@ -1,10 +1,11 @@
-"""Continuous Cartesian zonal-band and wind fields."""
+"""Continuous circulation fields with zonal winds and ascent/descent tendency."""
 
 from dataclasses import dataclass
 
 import numpy as np
 
 
+from src.worldgen.climate.ascent import AscentField
 from src.worldgen.climate.model import CirculationSample
 from src.worldgen.field.axis import AxialCoordinateField
 from src.worldgen.field.differential import ScalarSample, VectorSample
@@ -86,16 +87,18 @@ class ZonalWindField:
 
 @dataclass(frozen=True, slots=True)
 class CirculationField:
-    """Shared-axis circulation sampler with scalar bands and Cartesian winds."""
+    """Shared-axis zonal winds and independently accessible ascent tendency."""
 
     axis: AxialCoordinateField
     bands: CirculationBandField
     wind: ZonalWindField
+    ascent: AscentField
 
     def sample(self, positions: np.ndarray) -> CirculationSample:
-        """Sample axial coordinates, bands, and winds while sharing intermediates."""
+        """Sample circulation at nonzero positions; winds alone allow the origin."""
         points = np.asarray(positions, dtype=np.float64)
         axial = self.axis.sample(points)
         bands = self.bands.sample_from_axis(axial)
         winds = self.wind.sample_from_band(points, bands)
-        return CirculationSample(axial, bands, winds)
+        ascent = self.ascent.sample(points)
+        return CirculationSample(axial, bands, winds, ascent)

@@ -1,51 +1,54 @@
-"""Potential water volume defined solely by the sea-level surface."""
+"""Surface geography for ocean influence, independent of terrain elevation."""
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 import numpy as np
 
 from src.worldgen.field.differential import ScalarHessianSample, ScalarSample
-from src.worldgen.field.volume import SphericalVolumeConfig, SphericalVolumeField
+from src.worldgen.field.protocols import ScalarField
+from src.worldgen.utilities.curves import (
+    smoothstep,
+    smoothstep_derivative,
+    smoothstep_second_derivative,
+)
 
 
 @dataclass(frozen=True, slots=True)
-class OceanConfig:
-    """Sea-level height and full transition width as percentages of planet radius.
+class CoastalMarginField:
+    """Signed dimensionless margin: positive on the marine side."""
 
-    The sampling planet has normalized radius one; physical radius only converts
-    these lengths to meters. The transition is centered on the sea-level radius.
-    """
-
-    sea_level_height_percent: float = 0.0
-    transition_width_percent: float = 2.0
-
-
-@dataclass(frozen=True, slots=True)
-class OceanField:
-    """Filled sea-level volume, independent of crust and terrain elevation.
-
-    This potential volume can intersect solid ground. It does not establish
-    exposed water, depth, shoreline or connectivity. Exclusions can be composed
-    separately later; the sea-level surface is unwarped world-space geometry.
-    """
-
-    config: OceanConfig = OceanConfig()
-    sea_level: SphericalVolumeField = field(init=False)
-
-    def __post_init__(self) -> None:
-        sea_level = SphericalVolumeField(
-            SphericalVolumeConfig(
-                radius=1.0 + self.config.sea_level_height_percent / 100.0,
-                transition_width=self.config.transition_width_percent / 100.0,
-            )
-        )
-        object.__setattr__(self, "sea_level", sea_level)
+    continental_weight: ScalarField
+    coastline_weight: float
 
     def sample(self, positions: np.ndarray) -> np.ndarray:
-        return self.sea_level.sample(positions)
+        values = self.coastline_weight - self.continental_weight.sample(positions)
+        values.setflags(write=False)
+        return values
 
     def sample_with_gradient(self, positions: np.ndarray) -> ScalarSample:
-        return self.sea_level.sample_with_gradient(positions)
+        sample = self.continental_weight.sample_with_gradient(positions)
+        return ScalarSample(self.coastline_weight - sample.values, -sample.gradients)
 
     def sample_with_hessian(self, positions: np.ndarray) -> ScalarHessianSample:
-        return self.sea_level.sample_with_hessian(positions)
+        sample = self.continental_weight.sample_with_hessian(positions)
+        return ScalarHessianSample(
+            self.coastline_weight - sample.values, -sample.gradients, -sample.hessians
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class OceanInfluenceResponse:
+    """Rise smoothly from zero at the shore to one on the marine side."""
+
+    transition_width: float
+
+    def sample(self, values: np.ndarray) -> np.ndarray:
+        return smoothstep(values / self.transition_width)
+
+    def derivative(self, values: np.ndarray) -> np.ndarray:
+        width = self.transition_width
+        return smoothstep_derivative(values / width) / width
+
+    def second_derivative(self, values: np.ndarray) -> np.ndarray:
+        width = self.transition_width
+        return smoothstep_second_derivative(values / width) / width**2

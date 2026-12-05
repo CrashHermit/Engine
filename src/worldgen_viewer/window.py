@@ -25,53 +25,9 @@ from pyvistaqt import QtInteractor
 
 from src.worldgen.config import WorldgenConfig
 from src.worldgen.model import GeneratedWorld
+from src.worldgen_viewer.layers import LAYER_MENUS
 from src.worldgen_viewer.rebuild import WorldRebuilder
 from src.worldgen_viewer.viewer import WorldgenViewer
-
-
-# Presentation groups only; the layer definitions and styles remain in layers.py.
-LAYER_MENUS = (
-    (
-        "Geography",
-        ("elevation", "coastal-elevation", "terrain-variation", "impact-relief"),
-    ),
-    (
-        "Tectonic relief",
-        (
-            "tectonic-relief",
-            "convergent-relief",
-            "divergent-relief",
-            "transform-relief",
-            "shear-relief",
-        ),
-    ),
-    ("Motion", ("convergence", "divergence", "shear")),
-    (
-        "Partitions and material",
-        (
-            "plates",
-            "crust",
-            "crust-regions",
-            "continental-weight",
-            "subduction-preference-strength",
-            "max-plate-weight",
-            "region-overlap",
-        ),
-    ),
-    ("Volcanism", ("volcanic-relief", "volcanic-strength")),
-    ("Geometry", ("slope",)),
-    (
-        "Climate",
-        (
-            "temperature",
-            "wetness",
-            "axial-coordinate",
-            "circulation-strength",
-            "wind-speed",
-            "wind-vectors",
-        ),
-    ),
-)
 
 
 class WorldgenWindow(QMainWindow):
@@ -86,7 +42,7 @@ class WorldgenWindow(QMainWindow):
         terrain_relief: bool = False,
         vertical_exaggeration: float = 1.0,
         sea_level: bool = False,
-        elevation_range: tuple[float, float] | None = None,
+        elevation_range: tuple[float | None, float | None] | None = None,
         hex_edges: bool = True,
         continuous_field: bool = True,
         rebuild_config: WorldgenConfig | None = None,
@@ -324,7 +280,7 @@ def show_world_window(
     terrain_relief: bool,
     vertical_exaggeration: float,
     sea_level: bool,
-    elevation_range: tuple[float, float] | None,
+    elevation_range: tuple[float | None, float | None] | None,
     hex_edges: bool,
     field_frequency: int,
     continuous_field: bool,

@@ -26,3 +26,6 @@ jobs:
 
       - name: Lint
         run: uv run ruff check src test
+
+      - name: Test headless world generation
+        run: uv run --locked pytest -q test/worldgen/test_headless.py

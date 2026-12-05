@@ -37,7 +37,7 @@ def test_generation_and_elevation_derivatives_without_graphics():
                 points = np.array([
                     [0.0, 0.0, 0.0], [0.2, -0.3, 0.4], [1.2, -0.4, 0.6],
                 ])
-                components = world.field.sample_world(points).geology
+                components = world.field.geology.sample(points)
                 expected = (
                     ((components.coastal_elevation + components.tectonic_relief)
                      + components.volcanic_relief)

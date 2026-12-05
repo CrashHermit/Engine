@@ -1,29 +1,26 @@
 [project]
 name = "engine"
 version = "0.1.0"
-description = "Add your description here"
+description = "Continuous procedural world generation and an optional desktop viewer"
 readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [
-    "arcadedb-embedded>=26.5.1.post1",
-    "dspy-ai>=3.2.1",
-    "fastapi>=0.115.0",
-    "langchain-core>=1.4.0",
-    "langgraph>=1.2.0",
-    "python-dotenv>=1.0.0",
-    "textual>=0.80.0",
-    "uvicorn[standard]>=0.30.0",
-    "textual-canvas>=1.1.0",
-    "langgraph-checkpoint-sqlite>=3.1.0",
-    "miniaudio>=1.71",
     "pyfastnoiselite @ git+https://github.com/CrashHermit/PyFastNoiseLite.git@c8978da84b4455a7894c1e380a69bddd9f4f4e92",
     "scipy>=1.14.0",
     "numpy>=2.4.6",
-    "scipy-stubs",
     "numba>=0.61.0",
 ]
 
 [project.optional-dependencies]
+legacy = [
+    "arcadedb-embedded>=26.5.1.post1",
+    "dspy-ai>=3.2.1",
+    "langgraph>=1.2.0",
+    "python-dotenv>=1.0.0",
+    "textual>=0.80.0",
+    "langgraph-checkpoint-sqlite>=3.1.0",
+    "miniaudio>=1.71",
+]
 viewer = [
     "pyvista>=0.48.4",
     "pyvistaqt>=0.13.1",
@@ -37,6 +34,7 @@ dev = [
     "pytest>=8.0",
     "pytest-asyncio>=0.24",
     "ruff>=0.15",
+    "scipy-stubs",
 ]
 
 

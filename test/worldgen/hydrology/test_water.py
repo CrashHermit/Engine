@@ -4,11 +4,24 @@ import numpy as np
 
 from src.worldgen.config import WorldgenConfig
 from src.worldgen.generate import generate_world_field
-from src.worldgen.hydrology.ocean import OceanConfig, OceanField
+from src.worldgen.field.compose import (
+    ConstantScalarField,
+    ProductScalarField,
+    ScaleScalarField,
+    SumScalarField,
+)
+from src.worldgen.field.volume import SphericalVolumeConfig, SphericalVolumeField
+from src.worldgen.hydrology.config import HydrologyConfig
+from src.worldgen.hydrology.generate import generate_hydrology_field
+from src.worldgen.hydrology.sea_level import SeaLevelConfig
 
 
 def test_water_fills_entire_sea_level_volume_with_smooth_surface():
-    water = OceanField(OceanConfig(transition_width_percent=50.0))
+    water = generate_hydrology_field(
+        HydrologyConfig(SeaLevelConfig(transition_width_percent=50.0)),
+        continental_weight=ConstantScalarField(0.0),
+        coastline_weight=0.65,
+    ).water
     points = np.array(
         [
             [0.0, 0.0, 0.0],
@@ -31,7 +44,11 @@ def test_water_fills_entire_sea_level_volume_with_smooth_surface():
 
 
 def test_water_surface_derivatives_and_empty_queries():
-    water = OceanField(OceanConfig(transition_width_percent=40.0))
+    water = generate_hydrology_field(
+        HydrologyConfig(SeaLevelConfig(transition_width_percent=40.0)),
+        continental_weight=ConstantScalarField(0.0),
+        coastline_weight=0.65,
+    ).water
     points = np.array([[0.2, 0.1, 0.95], [-0.1, -0.2, 0.93]])
     sample = water.sample_with_hessian(points)
     lower = water.sample_with_gradient(points)
@@ -77,9 +94,9 @@ def test_sea_level_moves_water_independently_of_crust_relief_and_planet_radius()
             config,
             hydrology=replace(
                 config.hydrology,
-                ocean=replace(
-                    config.hydrology.ocean,
-                    sea_level_height_percent=10.0,
+                sea_level=replace(
+                    config.hydrology.sea_level,
+                    height_percent=10.0,
                     transition_width_percent=4.0,
                 ),
             ),
@@ -95,13 +112,13 @@ def test_sea_level_moves_water_independently_of_crust_relief_and_planet_radius()
             getattr(base.geology, item.name), getattr(changed.geology, item.name)
         )
     np.testing.assert_array_equal(
-        base.climate.temperature_c, changed.climate.temperature_c
+        base.climate.solar_exposure, changed.climate.solar_exposure
     )
     continental = original.geology.crust.sample(points).continental
     assert np.any(continental) and np.any(~continental)
-    np.testing.assert_allclose(original.hydrology.ocean.sample(points), 0.5, atol=1e-13)
+    np.testing.assert_allclose(original.hydrology.water.sample(points), 0.5, atol=1e-13)
     np.testing.assert_array_equal(
-        altered.hydrology.ocean.sample(points), np.ones(len(points))
+        altered.hydrology.water.sample(points), np.ones(len(points))
     )
     changed_geology = generate_world_field(
         replace(
@@ -120,6 +137,29 @@ def test_sea_level_moves_water_independently_of_crust_relief_and_planet_radius()
         != changed_geology.geology.material.sample(points).continental_weight
     )
     np.testing.assert_array_equal(
-        original.hydrology.ocean.sample(points),
-        changed_geology.hydrology.ocean.sample(points),
+        original.hydrology.water.sample(points),
+        changed_geology.hydrology.water.sample(points),
     )
+
+
+def test_water_exclusion_does_not_change_sea_level_reference():
+    hydrology = generate_world_field(WorldgenConfig()).hydrology
+    points = np.array([[0.5, 0.0, 0.0], [-0.5, 0.0, 0.0], [0.8, 0.0, 0.0]])
+    reference = hydrology.sea_level.sample_with_hessian(points)
+    exclusion = SphericalVolumeField(
+        SphericalVolumeConfig(center=(0.5, 0.0, 0.0), radius=0.3, transition_width=0.2)
+    )
+    allowance = SumScalarField(
+        (ConstantScalarField(1.0), ScaleScalarField(exclusion, -1.0))
+    )
+    modified = replace(hydrology, water=ProductScalarField(hydrology.water, allowance))
+    water = modified.water.sample_with_hessian(points)
+    np.testing.assert_allclose(water.values, [0.0, 1.0, 0.5], atol=1e-14)
+    assert water.gradients[2, 0] > 0.0
+    assert np.any(water.hessians[2] != 0.0)
+    np.testing.assert_array_equal(hydrology.water.sample(points), np.ones(3))
+    unchanged = modified.sea_level.sample_with_hessian(points)
+    for name in ("values", "gradients", "hessians"):
+        np.testing.assert_array_equal(
+            getattr(reference, name), getattr(unchanged, name)
+        )

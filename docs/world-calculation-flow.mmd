@@ -1,0 +1,60 @@
+---
+title: World generation — calculation flow
+config:
+  theme: neutral
+  flowchart:
+    curve: linear
+    nodeSpacing: 22
+    rankSpacing: 36
+---
+flowchart TB
+    P["Query point · world XYZ"]
+
+    subgraph G["Geology · source-space calculations"]
+        W["Invertible shear warp<br/>World XYZ → source XYZ"]
+        PL["Plate Voronoi<br/>Smooth memberships → overlapping plate pairs"]
+        CR["Crust Voronoi<br/>Continental weight + subduction preference"]
+        V["Plate rotations + pair normals<br/>Transport vectors and normals into world frame"]
+        M["Relative boundary motion<br/>Opening + shear"]
+        CT["Tectonic context<br/>Motion + material blend + polarity"]
+        R["Per-pair relief<br/>Convergence + divergence + transform + shear<br/>Modulated by ridge detail"]
+        T["Tectonic height<br/>Sum channels per pair, then sum pairs per point"]
+        C["Coastal height<br/>Continental weight + density + coastal noise"]
+        W --> PL & CR
+        PL --> V --> M --> CT --> R --> T
+        CR --> CT & C
+    end
+
+    subgraph U["Geology · world-space height assembly"]
+        F["Volcanic relief<br/>Sample preplaced hotspot and tectonic rods"]
+        I["Impact relief + terrain variation<br/>Sample both at unwarped world XYZ"]
+        E["Geologic elevation<br/>Coast → add tectonics → volcanism → impacts → variation"]
+        F --> E
+        I --> E
+    end
+
+    subgraph A["Climate · independent world-space calculations"]
+        AX["Planet spin axis + XYZ"]
+        WIND["Axial coordinate → circulation bands → winds"]
+        LAT["Radial latitude"]
+        AS["Ascent tendency"]
+        PR["Precipitation tendency"]
+        SUN["Solar exposure<br/>Latitude + orbital tilt"]
+        AX --> WIND & LAT
+        LAT --> AS --> PR
+        LAT --> SUN
+    end
+
+    subgraph H["Hydrology · queried separately"]
+        S["Sea-level reference volume<br/>Configured radius and transition width"]
+        WATER["Water field<br/>Currently the same volume; no terrain exclusion"]
+        S --> WATER
+    end
+
+    P --> W & F & I & AX & S
+    M -. "Tectonic suitability during rod placement" .-> F
+    CR -. "Material during rod placement" .-> F
+    T --> E
+    C --> E
+    E --> OUT["Grouped world sample · geology + climate<br/>Meshes and the viewer consume field samples"]
+    WIND & AS & PR & SUN --> OUT

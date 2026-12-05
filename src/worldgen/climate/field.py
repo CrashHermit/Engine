@@ -6,21 +6,23 @@ import numpy as np
 
 from src.worldgen.climate.circulation import CirculationField
 from src.worldgen.climate.model import ClimateSample
-from src.worldgen.climate.temperature import LatitudeTemperatureField
-from src.worldgen.climate.wetness import LatitudeWetnessField
+from src.worldgen.climate.solar_exposure import SolarExposureField
+from src.worldgen.climate.precipitation import PrecipitationField
 
 
 @dataclass(frozen=True, slots=True)
 class ClimateField:
-    """Prevailing circulation, temperature, and wetness around a shared axis."""
+    """Circulation, annual solar exposure and broad precipitation tendency."""
 
     circulation: CirculationField
-    temperature: LatitudeTemperatureField
-    wetness: LatitudeWetnessField
+    solar_exposure: SolarExposureField
+    precipitation: PrecipitationField
 
     def sample(self, positions: np.ndarray) -> ClimateSample:
-        """Share axial values across circulation, temperature, and wetness."""
+        """Share circulation's ascent values with the precipitation response."""
         circulation = self.circulation.sample(positions)
-        temperature = self.temperature.sample_from_axis(circulation.axial_coordinate)
-        wetness = self.wetness.sample_from_axis(circulation.axial_coordinate)
-        return ClimateSample(circulation, temperature, wetness)
+        exposure = self.solar_exposure.sample(positions)
+        precipitation = self.precipitation.sample_from_ascent(
+            circulation.ascent_tendency
+        )
+        return ClimateSample(circulation, exposure, precipitation)

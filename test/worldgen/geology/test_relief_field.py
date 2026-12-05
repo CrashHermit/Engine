@@ -13,7 +13,7 @@ from src.worldgen.generate import generate_world_field
 from src.worldgen.field.warp import ShearWarpConfig, ShearWarpField
 from src.worldgen.geology.material import WorldMaterialField
 from test.worldgen.field.shear_fixtures import AnalyticShear
-from src.worldgen.geology.field import (
+from src.worldgen.geology.elevation import (
     _sample_source_components,
     _sample_source_components_with_gradient,
 )

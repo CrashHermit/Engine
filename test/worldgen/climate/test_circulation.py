@@ -31,6 +31,12 @@ def test_latitude_bands_retain_direction_and_scale_speed_with_rotation_radius() 
     assert not sample.axial_coordinate.flags.writeable
     assert not sample.band_strength.flags.writeable
     assert not sample.wind_vectors_m_s.flags.writeable
+    np.testing.assert_allclose(
+        sample.ascent_tendency,
+        np.cos(6.0 * np.deg2rad(latitudes)),
+        atol=2e-14,
+    )
+    assert not sample.ascent_tendency.flags.writeable
     assert not field.axis.direction.flags.writeable
 
 
@@ -73,13 +79,14 @@ def test_off_sphere_origin_and_axis_are_regular() -> None:
         [[0.0, 0.0, 0.0], [0.0, 0.0, 0.7], [3.0, 0.0, 0.0], [6.0, 0.0, 0.0]]
     )
 
-    sample = field.sample(points)
+    sample = field.sample(points[1:])
     jacobian_sample = field.wind.sample_with_jacobian(points)
 
-    np.testing.assert_array_equal(sample.wind_vectors_m_s[:2], np.zeros((2, 3)))
-    np.testing.assert_array_equal(sample.axial_coordinate, [0.0, 0.7, 0.0, 0.0])
+    np.testing.assert_array_equal(field.wind.sample(points[:2]), np.zeros((2, 3)))
+    np.testing.assert_array_equal(sample.axial_coordinate, [0.7, 0.0, 0.0])
     np.testing.assert_array_equal(
-        sample.wind_vectors_m_s[2:], [[0.0, -30.0, 0.0], [0.0, -60.0, 0.0]]
+        sample.wind_vectors_m_s,
+        [[0.0, 0.0, 0.0], [0.0, -30.0, 0.0], [0.0, -60.0, 0.0]],
     )
     assert np.isfinite(sample.wind_vectors_m_s).all()
     assert np.isfinite(jacobian_sample.jacobians).all()
