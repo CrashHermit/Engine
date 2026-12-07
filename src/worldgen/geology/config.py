@@ -3,7 +3,6 @@
 from dataclasses import dataclass, field
 
 from src.worldgen.field.boundary_motion import BoundaryMotionConfig
-from src.worldgen.geology.coast import CoastalConfig
 from src.worldgen.geology.convergence import ConvergenceConfig
 from src.worldgen.geology.crust import CrustPartitionConfig
 from src.worldgen.geology.material import MaterialBlendConfig
@@ -30,7 +29,6 @@ class GeologyConfig:
     polarity: PolarityConfig = field(default_factory=PolarityConfig)
     density: CrustDensityConfig = field(default_factory=CrustDensityConfig)
     erodibility: ErodibilityConfig = field(default_factory=ErodibilityConfig)
-    coastal: CoastalConfig = field(default_factory=CoastalConfig)
     convergence: ConvergenceConfig = field(default_factory=ConvergenceConfig)
     divergence: DivergenceConfig = field(default_factory=DivergenceConfig)
     fault: FaultConfig = field(default_factory=FaultConfig)

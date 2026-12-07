@@ -18,9 +18,7 @@ from src.worldgen.hydrology.sea_level import SeaLevelConfig
 
 def test_water_fills_entire_sea_level_volume_with_smooth_surface():
     water = generate_hydrology_field(
-        HydrologyConfig(SeaLevelConfig(transition_width_percent=50.0)),
-        continental_weight=ConstantScalarField(0.0),
-        coastline_weight=0.65,
+        HydrologyConfig(SeaLevelConfig(transition_width_percent=50.0))
     ).water
     points = np.array(
         [
@@ -45,9 +43,7 @@ def test_water_fills_entire_sea_level_volume_with_smooth_surface():
 
 def test_water_surface_derivatives_and_empty_queries():
     water = generate_hydrology_field(
-        HydrologyConfig(SeaLevelConfig(transition_width_percent=40.0)),
-        continental_weight=ConstantScalarField(0.0),
-        coastline_weight=0.65,
+        HydrologyConfig(SeaLevelConfig(transition_width_percent=40.0))
     ).water
     points = np.array([[0.2, 0.1, 0.95], [-0.1, -0.2, 0.93]])
     sample = water.sample_with_hessian(points)
@@ -143,7 +139,7 @@ def test_sea_level_moves_water_independently_of_crust_relief_and_planet_radius()
 
 
 def test_water_exclusion_does_not_change_sea_level_reference():
-    hydrology = generate_world_field(WorldgenConfig()).hydrology
+    hydrology = generate_hydrology_field(HydrologyConfig())
     points = np.array([[0.5, 0.0, 0.0], [-0.5, 0.0, 0.0], [0.8, 0.0, 0.0]])
     reference = hydrology.sea_level.sample_with_hessian(points)
     exclusion = SphericalVolumeField(

@@ -359,13 +359,6 @@ volume. Its settings live at `config.hydrology.sea_level`. Hydrology exposes
 water result. Initially both share the same immutable spherical field: the full
 sea-level volume is filled without a continental/oceanic-crust mask.
 No elevation queries, ground subtraction or connectivity searches are performed.
-
-`world.hydrology.coastal_margin` and `ocean_influence` sample the existing warped
-continental weight on the unit sphere in the query's direction. The signed
-margin is positive on the marine side of `config.geology.coastal.coastline_weight`.
-Ocean influence rises from zero to one over `config.hydrology.ocean_transition_width`
-in continental-weight units. Both fields are independent of radius for nonzero
-XYZ queries and do not sample terrain height. Neither changes the water volume yet.
 Later water exclusions can be composed without changing the reference.
 
 ```python

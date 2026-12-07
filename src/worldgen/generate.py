@@ -52,11 +52,7 @@ def generate_world_field(config: WorldgenConfig) -> WorldField:
     climate = generate_climate_field(
         config.climate, config.planet.rotation_axis, config.planet.orbital_normal
     )
-    hydrology = generate_hydrology_field(
-        config.hydrology,
-        continental_weight=geology.continental_weight,
-        coastline_weight=config.geology.coastal.coastline_weight,
-    )
+    hydrology = generate_hydrology_field(config.hydrology)
     return WorldField(geology=geology, climate=climate, hydrology=hydrology)
 
 

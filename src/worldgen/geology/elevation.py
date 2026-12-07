@@ -158,10 +158,16 @@ def _sample_source_tectonic_total(
         _prepare_inputs(processes.sources, points) if prepared is None else prepared
     )
     indices = inputs.motion.query_indices
-    if len(indices) == 0:
-        return _zero_values(len(points))
-    pairs = _pair_reliefs(processes, points, inputs)[4]
-    return sum_indexed_scalar_values(indices, pairs, len(points))
+    local = (
+        sum_indexed_scalar_values(
+            indices, _pair_reliefs(processes, points, inputs)[4], len(points)
+        )
+        if len(indices)
+        else _zero_values(len(points))
+    )
+    result = local + processes.regional.sample_source(points)
+    result.setflags(write=False)
+    return result
 
 
 def _sample_source_convergent(
@@ -320,6 +326,8 @@ def _sample_source_components(
         convergent, divergent, transform, shear, tectonic = (
             sum_indexed_scalar_values(indices, pair, len(points)) for pair in pairs
         )
+    tectonic = tectonic + processes.regional.sample_source(points)
+    tectonic.setflags(write=False)
     coastal = processes.coastal.sample_from_weight(
         points, inputs.material.continental_weight
     )
@@ -531,10 +539,21 @@ def _sample_source_tectonic_total_with_gradient(
         else prepared
     )
     indices = inputs.motion.sample.query_indices
-    if len(indices) == 0:
-        return _zero_gradient(len(points))
-    pairs = _pair_reliefs_with_gradient(processes, points, inputs)[4]
-    return sum_indexed_scalar_samples(indices, pairs, len(points))
+    local = (
+        sum_indexed_scalar_samples(
+            indices,
+            _pair_reliefs_with_gradient(processes, points, inputs)[4],
+            len(points),
+        )
+        if len(indices)
+        else _zero_gradient(len(points))
+    )
+    return _add_regional_gradient(processes, points, local)
+
+
+def _add_regional_gradient(processes, points, local):
+    regional = processes.regional.sample_source_gradient(points)
+    return sum_scalar_samples((local, regional), len(points))
 
 
 def _sample_source_convergent_with_gradient(
@@ -710,6 +729,7 @@ def _sample_source_components_with_gradient(
         convergent, divergent, transform, shear, tectonic = (
             sum_indexed_scalar_samples(indices, pair, len(points)) for pair in pairs
         )
+    tectonic = _add_regional_gradient(processes, points, tectonic)
     coastal = processes.coastal.sample_from_weight_with_gradient(
         points,
         ScalarSample(inputs.material.continental_weight, inputs.material_gradients),
@@ -955,10 +975,21 @@ def _sample_source_tectonic_total_with_hessian(
         else prepared
     )
     indices = inputs.motion.query_indices
-    if len(indices) == 0:
-        return _zero_hessian(len(points))
-    pairs = _pair_reliefs_with_hessian(processes, points, inputs)[4]
-    return sum_indexed_scalar_hessian_samples(indices, pairs, len(points))
+    local = (
+        sum_indexed_scalar_hessian_samples(
+            indices,
+            _pair_reliefs_with_hessian(processes, points, inputs)[4],
+            len(points),
+        )
+        if len(indices)
+        else _zero_hessian(len(points))
+    )
+    return _add_regional_hessian(processes, points, local)
+
+
+def _add_regional_hessian(processes, points, local):
+    regional = processes.regional.sample_source_hessian(points)
+    return sum_scalar_hessian_samples((local, regional), len(points))
 
 
 def _sample_source_convergent_with_hessian(
@@ -1141,6 +1172,7 @@ def _sample_source_components_with_hessian(
             sum_indexed_scalar_hessian_samples(indices, pair, len(points))
             for pair in pairs
         )
+    tectonic = _add_regional_hessian(processes, points, tectonic)
     coastal = processes.coastal.sample_from_weight_with_hessian(
         points,
         ScalarHessianSample(

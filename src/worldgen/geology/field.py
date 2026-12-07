@@ -22,7 +22,8 @@ from src.worldgen.field.protocols import InvertibleCoordinateField
 from src.worldgen.field.regions import WarpedVoronoiField
 from src.worldgen.geology import elevation as _elevation
 from src.worldgen.geology.config import GeologyConfig
-from src.worldgen.geology.coast import CoastalField
+from src.worldgen.geology.crust_base import CrustBaseField
+from src.worldgen.geology.regional_tectonics import RegionalTectonicsField
 from src.worldgen.geology.crust import WorldCrustField
 from src.worldgen.geology.material import ContinentalWeightField, WorldMaterialField
 from src.worldgen.geology.density import CrustDensityField
@@ -47,7 +48,8 @@ class _GeologyProcesses:
 
     sources: GeologySourceRefs
     interaction: BoundaryInteractionField
-    coastal: CoastalField
+    coastal: CrustBaseField
+    regional: RegionalTectonicsField
     ridge_detail: RidgeDetailField | None
     volcanism: VolcanicField
     impact: ImpactField

@@ -2,7 +2,6 @@
 
 import numpy as np
 
-from src.worldgen.field.differential import VectorHessianSample, VectorSample
 from src.worldgen.geometry.mesh import Mesh
 
 
@@ -53,33 +52,3 @@ def edge_frames(
     across /= np.linalg.norm(across, axis=1, keepdims=True)
     along = np.cross(midpoint, across)
     return midpoint, across, along
-
-
-class UnitSphereProjection:
-    """Map nonzero Cartesian positions to their unit outward directions."""
-
-    def sample(self, positions: np.ndarray) -> np.ndarray:
-        points = np.asarray(positions, dtype=np.float64)
-        return points / np.linalg.norm(points, axis=1)[:, None]
-
-    def sample_with_jacobian(self, positions: np.ndarray) -> VectorSample:
-        points = np.asarray(positions, dtype=np.float64)
-        radii = np.linalg.norm(points, axis=1)
-        directions = points / radii[:, None]
-        radial = directions[:, :, None] * directions[:, None, :]
-        return VectorSample(directions, (np.eye(3) - radial) / radii[:, None, None])
-
-    def sample_with_hessian(self, positions: np.ndarray) -> VectorHessianSample:
-        points = np.asarray(positions, dtype=np.float64)
-        radii = np.linalg.norm(points, axis=1)
-        directions = points / radii[:, None]
-        identity = np.eye(3)
-        radial = directions[:, :, None] * directions[:, None, :]
-        hessians = (
-            directions[:, :, None, None] * (3.0 * radial - identity)[:, None, :, :]
-            - directions[:, None, :, None] * identity[None, :, None, :]
-            - directions[:, None, None, :] * identity[None, :, :, None]
-        ) / radii[:, None, None, None] ** 2
-        return VectorHessianSample(
-            directions, (identity - radial) / radii[:, None, None], hessians
-        )

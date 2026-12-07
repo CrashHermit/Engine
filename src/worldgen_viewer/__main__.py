@@ -171,12 +171,6 @@ def main() -> None:
         help="Concentration of tectonic rods toward suitable candidates",
     )
     parser.add_argument(
-        "--coastal-shelf-influence-span",
-        type=float,
-        default=config.geology.coastal.shelf.influence_span,
-        help="Shelf span in continental-influence units, not geographic distance",
-    )
-    parser.add_argument(
         "--ridge-detail-blend",
         type=float,
         default=config.geology.ridge_detail.blend,
@@ -250,13 +244,6 @@ def main() -> None:
                 ),
             ),
             motion_response_scale=args.tectonic_motion_response_scale,
-            coastal=replace(
-                config.geology.coastal,
-                shelf=replace(
-                    config.geology.coastal.shelf,
-                    influence_span=args.coastal_shelf_influence_span,
-                ),
-            ),
             ridge_detail=replace(
                 config.geology.ridge_detail, blend=args.ridge_detail_blend
             ),

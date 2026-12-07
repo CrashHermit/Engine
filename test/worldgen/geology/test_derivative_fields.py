@@ -3,7 +3,6 @@ from src.worldgen.geology.ridge_detail import RidgeDetailConfig, RidgeDetailFiel
 
 from src.worldgen.field.noise import NoiseConfig
 from src.worldgen.config import WorldgenConfig
-from src.worldgen.geology.coast import CoastalConfig, CoastalField
 from src.worldgen.geology.variation import TerrainVariationConfig, TerrainVariationField
 from src.worldgen.geology.volcanism import VolcanicField, VolcanismConfig
 from src.worldgen.field.differential import ScalarHessianSample, ScalarSample
@@ -41,42 +40,6 @@ def _finite_difference(sample, points, step=1e-6):
             2.0 * step
         )
     return gradients
-
-
-def test_coastal_gradient_and_hessian_include_material_density_and_width_terms():
-    field = CoastalField(
-        continental_weight=LinearScalarField(0.53, [0.08, 0.0, -0.04]),
-        density_anomaly=LinearScalarField(0.0, [0.0, 0.2, 0.1]),
-        influence_span_noise_seeds=(13, 29, 47),
-        config=CoastalConfig(),
-    )
-    points = np.array([[0.13, -0.11, 0.08], [-0.17, 0.19, -0.04]])
-    gradient = field.sample_with_gradient(points)
-    expected = _finite_difference(field.sample, points, step=1e-4)
-    np.testing.assert_allclose(gradient.gradients, expected, rtol=2e-5, atol=2e-7)
-
-    hessian = field.sample_with_hessian(points)
-    expected_hessian = np.empty_like(hessian.hessians)
-    for axis in range(3):
-        delta = np.zeros_like(points)
-        delta[:, axis] = 1e-4
-        expected_hessian[:, :, axis] = (
-            field.sample_with_gradient(points + delta).gradients
-            - field.sample_with_gradient(points - delta).gradients
-        ) / 2e-4
-    np.testing.assert_allclose(hessian.hessians, expected_hessian, rtol=5e-4, atol=2e-6)
-    np.testing.assert_allclose(
-        hessian.hessians,
-        np.swapaxes(hessian.hessians, -1, -2),
-        rtol=0.0,
-        atol=8 * np.finfo(np.float32).eps * np.max(np.abs(hessian.hessians)),
-    )
-
-    empty = field.sample_with_gradient(np.empty((0, 3)))
-    assert empty.values.shape == (0,)
-    assert empty.gradients.shape == (0, 3)
-    empty_hessian = field.sample_with_hessian(np.empty((0, 3)))
-    assert empty_hessian.hessians.shape == (0, 3, 3)
 
 
 def test_rod_gradient_covers_centerline_caps_support_and_spatial_modulation():

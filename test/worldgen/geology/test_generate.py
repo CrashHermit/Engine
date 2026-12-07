@@ -83,7 +83,7 @@ def test_world_material_and_density_gradients_match_finite_differences():
     np.testing.assert_allclose(sample.gradients, numerical, rtol=2e-4, atol=2e-6)
 
 
-def test_coastal_density_setting_changes_only_coastal_contribution():
+def test_density_setting_does_not_change_material_base_or_relief():
     base_config = WorldgenConfig(seed=2718)
     uniform_config = replace(
         base_config,
@@ -99,11 +99,9 @@ def test_coastal_density_setting_changes_only_coastal_contribution():
     varied_sample = varied.geology.sample(positions)
     uniform_sample = uniform.geology.sample(positions)
     for name in varied_sample.__dataclass_fields__:
-        if name not in ("coastal_elevation", "elevation"):
-            np.testing.assert_array_equal(
-                getattr(varied_sample, name), getattr(uniform_sample, name)
-            )
-    assert np.any(varied_sample.coastal_elevation != uniform_sample.coastal_elevation)
+        np.testing.assert_array_equal(
+            getattr(varied_sample, name), getattr(uniform_sample, name)
+        )
     assert np.any(
         varied.geology.density.sample(positions)
         != uniform.geology.density.sample(positions)

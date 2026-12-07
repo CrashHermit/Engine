@@ -12,5 +12,3 @@ class HydrologyField:
 
     sea_level: SphericalVolumeField
     water: ScalarField
-    coastal_margin: ScalarField
-    ocean_influence: ScalarField

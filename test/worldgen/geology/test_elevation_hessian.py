@@ -72,7 +72,9 @@ def test_elevation_hessians_match_independent_relief_views_and_warp_pullback():
         assert not sample.values.flags.writeable
         assert not sample.gradients.flags.writeable
         assert not sample.hessians.flags.writeable
-        np.testing.assert_array_equal(sample.values, gradient_sample.values)
+        np.testing.assert_allclose(
+            sample.values, gradient_sample.values, rtol=1e-14, atol=1e-16
+        )
         np.testing.assert_allclose(
             sample.gradients, gradient_sample.gradients, rtol=1e-11, atol=1e-12
         )
@@ -81,7 +83,7 @@ def test_elevation_hessians_match_independent_relief_views_and_warp_pullback():
     np.testing.assert_array_equal(total.hessians, named.elevation.hessians)
 
 
-def test_no_pair_coastal_hessian_uses_warp_pullback_without_tectonic_relief():
+def test_no_local_pair_still_uses_regional_tectonic_relief():
     geology = generate_world_field(WorldgenConfig(seed=2026)).geology
     candidates = np.random.default_rng(317).uniform(-1.4, 1.4, size=(1307, 3))
     source_positions = geology.warp.sample(candidates)
@@ -127,9 +129,11 @@ def test_no_pair_coastal_hessian_uses_warp_pullback_without_tectonic_relief():
             rtol=1e-11,
             atol=1e-12,
         )
-    np.testing.assert_array_equal(source.tectonic_relief.values, [0.0])
-    np.testing.assert_array_equal(source.tectonic_relief.gradients, np.zeros((1, 3)))
-    np.testing.assert_array_equal(source.tectonic_relief.hessians, np.zeros((1, 3, 3)))
+    regional = geology._processes.regional.sample_source_hessian(mapping.values)
+    assert np.any(regional.values)
+    np.testing.assert_allclose(source.tectonic_relief.values, regional.values)
+    np.testing.assert_allclose(source.tectonic_relief.gradients, regional.gradients)
+    np.testing.assert_allclose(source.tectonic_relief.hessians, regional.hessians)
 
 
 def test_elevation_hessian_queries_return_typed_readonly_empty_samples():

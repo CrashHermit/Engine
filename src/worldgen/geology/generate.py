@@ -15,7 +15,8 @@ from src.worldgen.field.region_overlap import RegionOverlapField
 from src.worldgen.field.seeds import generate_seed_cloud
 from src.worldgen.field.voronoi import VoronoiField3D
 from src.worldgen.field.warp import ShearWarpField
-from src.worldgen.geology.coast import CoastalField
+from src.worldgen.geology.crust_base import CrustBaseField
+from src.worldgen.geology.regional_tectonics import RegionalTectonicsField
 from src.worldgen.geology.config import GeologyConfig
 from src.worldgen.geology.crust import build_crust_field
 from src.worldgen.geology.density import CrustDensityField
@@ -91,8 +92,9 @@ def generate_geology_field(
     interaction = BoundaryInteractionField(motion)
     density = CrustDensityField(config.density, noise_seeds[3])
     erodibility = ErodibilityField(config.erodibility, erodibility_seed)
-    coastal = CoastalField(
-        ContinentalWeightField(material), density, noise_seeds[:3], config.coastal
+    coastal = CrustBaseField(ContinentalWeightField(material), noise_seeds[0])
+    regional = RegionalTectonicsField(
+        sources, noise_seeds[1], config.motion_response_scale
     )
     ridge_detail = RidgeDetailField(noise_seeds[0] ^ 0x13579B, config.ridge_detail)
     volcanism = VolcanicField(sources, volcanism_seed, warp, config.volcanism)
@@ -103,6 +105,7 @@ def generate_geology_field(
             sources=sources,
             interaction=interaction,
             coastal=coastal,
+            regional=regional,
             ridge_detail=ridge_detail,
             volcanism=volcanism,
             impact=impact,
